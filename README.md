@@ -3,7 +3,7 @@
 A vertical slice of an insurance claims system: First Notice of Loss intake, the claim status workflow,
 reserves with authority-based approval, simulated General Ledger posting, supporting documents and an
 append-only audit log. Backend in .NET 9 (Clean Architecture, CQRS with MediatR, EF Core, Hangfire);
-the Angular front end and Azure deployment are in progress.
+CI/CD with GitHub Actions to Azure; the Angular front end is in progress.
 
 Design and the reasoning behind it: [ARCHITECTURE.md](ARCHITECTURE.md).
 
@@ -79,7 +79,7 @@ Never put real keys in `appsettings.json`; locally use `dotnet user-secrets set 
 - Seeded through `HasData`: one organisation, four users, the five policies of spec 5.5, the ten cause-of-loss codes of spec 5.6, and the twelve status transitions of spec 4.2.
 - `db/InitialCreate.sql` is the same migration as an idempotent SQL script. Regenerate it with
   `dotnet ef migrations script -i -p src/ClaimsModule.Persistence -s src/ClaimsModule.Persistence -o db/InitialCreate.sql`.
-- `db/deploy/audit-log-permissions.sql` denies UPDATE and DELETE on the audit log to the application account; run it once per deployed environment.
+- `db/deploy/app-user.sql` creates the least-privilege `claims_app` user (with `DENY UPDATE, DELETE` on the audit log); the deployment pipeline runs it after every migration.
 - Hangfire creates its own tables in the `HangFire` schema on first start.
 
 ## Tests
@@ -108,6 +108,43 @@ Integration tests create a throw-away database on LocalDB (set `CLAIMS_TEST_SQLS
 - **Audit log**: every significant action, append-only, with correlation ids.
 - **API conventions**: mock JWT auth, 422 error body per spec, `Idempotency-Key` support, Swagger.
 
-## Azure deployment
+## CI/CD and Azure deployment
 
-Planned: App Service (API), Static Web App (front end), Azure SQL, Blob Storage, Key Vault, and a GitHub Actions pipeline.
+### Pipelines (GitHub Actions)
+
+| Workflow | Trigger | What it does |
+|---|---|---|
+| `.github/workflows/ci.yml` | push to `main`, pull requests | Build, vulnerable-package check, "migrations match the model" check, all tests against SQL Server 2022 in a service container |
+| `.github/workflows/deploy-backend.yml` | CI succeeded on `main`, or by hand | Publish the API and an EF Core migration bundle; open the SQL firewall for the runner; apply migrations; ensure the least-privilege `claims_app` user; close the firewall; deploy to App Service; smoke-test `/health`, Swagger and `/api/auth/users` |
+
+Azure sign-in uses OpenID Connect (federated credentials), so no Azure password or publish profile is stored in GitHub.
+
+### Azure resources (`infra/main.bicep`)
+
+| Resource | Tier | Role |
+|---|---|---|
+| App Service (Linux, .NET 9) | B1 (Always On, needed by Hangfire) | API, Swagger, Hangfire jobs |
+| Azure SQL Database | Basic | Data and Hangfire state |
+| Storage account | Standard LRS | `claim-documents` container, private, Entra ID only (no account keys) |
+| Key Vault | Standard, RBAC | Connection string, JWT key, AutoMapper licence, read by the API through Key Vault references |
+| Static Web App | Free | Front end (next step) |
+
+The API's managed identity has *Key Vault Secrets User* on the vault and *Storage Blob Data Contributor* on the
+storage account; document links are user delegation SAS. The API connects to SQL as `claims_app`
+(`db/deploy/app-user.sql`): read/write on business tables, its own `HangFire` schema, and `DENY UPDATE, DELETE` on the
+audit log. Migrations run as the SQL administrator from the pipeline only.
+
+### First-time setup
+
+Needs Azure CLI (`az login`), Owner or User Access Administrator on the subscription, and optionally GitHub CLI (`gh auth login`).
+
+```powershell
+./infra/setup-azure.ps1 -SubscriptionId <subscription-guid> -ResourceGroup rg-diceus-claims -NamePrefix diceus-claims -GitHubRepo <owner>/<repo>
+```
+
+The script deploys the Bicep template with generated secrets, creates the GitHub Actions identity with federated
+credentials for `main` and the `production` environment (Contributor on the resource group only), and sets the
+repository variables and secrets (or prints them if `gh` is missing). Then push to `main`, or run
+"Deploy backend to Azure" by hand.
+
+Running cost is about 13 USD (App Service B1) plus 5 USD (SQL Basic) per month; the rest is free tier.

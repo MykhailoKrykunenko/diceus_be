@@ -21,7 +21,9 @@ ClaimsModule.sln
 │   ├── ClaimsModule.Persistence.Tests   Schema tests against a real SQL Server (LocalDB).
 │   └── ClaimsModule.Api.Tests           End-to-end HTTP tests (WebApplicationFactory + LocalDB).
 ├── db/InitialCreate.sql             Idempotent script generated from the migrations (schema + seed).
-├── db/deploy/audit-log-permissions.sql   DENY UPDATE, DELETE on the audit log for the app account.
+├── db/deploy/app-user.sql           Least-privilege SQL user for the API (run by the pipeline).
+├── infra/                           Bicep template and one-time Azure + GitHub setup script.
+├── .github/workflows/               CI (build, tests on SQL Server) and backend deployment.
 └── docker-compose.yml               SQL Server 2022 + Azurite for local development.
 ```
 
@@ -265,8 +267,26 @@ the domain then checks the exact authority for the amount (422 with the spec mes
 - `ClaimsModule.Api.Tests` (19): file-name sanitising; document upload, de-duplicated names, listing with a working one-hour link that rejects a tampered token, `DOCUMENT_UPLOADED` audit; refused file types; the SLA job flags a stale claim once across two runs and leaves its status alone; `PUT` reserve as an adjustment with authority; 401 without a token; FNOL in one call with its audit trail; 422 body in the spec format; invalid transition lists the allowed statuses; an expired-policy warning blocks opening until acknowledged; supervisor approval, 403 for a handler, 422 for self-approval, reserve totals; the GL job run twice writes one audit row; `Idempotency-Key` replay, and reuse with a different body; reference data and policy search.
 - Manual check with Hangfire running: an FNOL with a $4,000 initial reserve was auto-approved and posted by a real Hangfire job within seconds.
 
-## 11. Next steps (planned)
+## 11. Azure architecture and delivery
 
-- Angular front end.
-- CI/CD (GitHub Actions) and Azure deployment: App Service, Static Web App, Azure SQL, Blob Storage, Key Vault.
-- Possible additions: a sweep job for GL postings left `Pending` after a crash (decision 30).
+```
+Browser ──> Static Web App (Angular, Free)
+   │
+   └──HTTPS + Bearer JWT──> App Service (Linux, .NET 9, B1, Always On)
+                               ├─ API + Swagger + Hangfire server (GL posting, SLA monitoring)
+                               ├─ managed identity ──> Key Vault (connection string, JWT key, licence)
+                               ├─ managed identity ──> Blob Storage "claim-documents" (private)
+                               └─ SQL login claims_app ──> Azure SQL (business data + HangFire schema)
+Browser ──user delegation SAS (1 h, read-only)──> Blob Storage
+```
+
+- **Infrastructure as code:** `infra/main.bicep` describes every resource, setting and role assignment; `infra/setup-azure.ps1` deploys it once and wires GitHub to Azure.
+- **No stored cloud credentials:** GitHub Actions signs in with OpenID Connect; the API reaches Key Vault and Storage with its managed identity; the storage account has shared keys turned off.
+- **Least privilege in SQL:** migrations run as the administrator from the pipeline only. The API's `claims_app` user can read and write data, create tables only in its own `HangFire` schema, and is denied UPDATE and DELETE on the audit log (decision 13).
+- **Pipeline:** CI runs every test against SQL Server 2022 in a container and fails on vulnerable packages or on a model change without a migration. Deployment runs only after CI passes on `main`: EF Core migration bundle, app user script, App Service deployment, then a smoke test of `/health` (which includes a database check), Swagger and an anonymous API call. The runner's IP is allowed through the SQL firewall only for the migration steps.
+- **Checked locally:** the Bicep template compiles; both workflows pass actionlint (with shellcheck); the full test suite passes against SQL Server 2022 in Docker; the migration bundle and `app-user.sql` applied twice to a fresh database, and the API running as `claims_app` passed `/health`, created a claim, posted a GL job through Hangfire (which created its tables in its own schema), while `UPDATE ClaimAuditLog` and `CREATE TABLE dbo.*` were refused for that user.
+
+## 12. Next steps (planned)
+
+- Angular front end and its deployment to the Static Web App.
+- Possible additions: a sweep job for GL postings left `Pending` after a crash (decision 30); Application Insights.

@@ -1,0 +1,139 @@
+<#
+.SYNOPSIS
+    One-time setup: creates the Azure resources for the Claims Module and wires GitHub Actions to them.
+
+.DESCRIPTION
+    1. Creates the resource group and deploys infra/main.bicep (App Service B1, Azure SQL Basic, Storage,
+       Key Vault, Static Web App Free). Generates the SQL and JWT secrets; they go to Key Vault and GitHub,
+       never to the repository.
+    2. Creates an Entra ID app registration for GitHub Actions with OpenID Connect federated credentials
+       (branch main and environment production) and gives it Contributor on the resource group only.
+    3. Sets the GitHub repository variables and secrets with the GitHub CLI if it is installed and signed in;
+       otherwise prints them so they can be added by hand.
+
+    Re-running is safe: the deployment is incremental. Secrets are regenerated on every run unless passed in,
+    so pass -SqlAdminPassword / -SqlAppPassword / -JwtSigningKey to keep existing ones.
+
+    Requires: Azure CLI (az login done), Owner or User Access Administrator on the subscription (for the role
+    assignments), optionally GitHub CLI (gh auth login done). Costs: App Service B1 and Azure SQL Basic are paid
+    (roughly 13 + 5 USD per month); everything else is free tier or pennies.
+
+.EXAMPLE
+    ./infra/setup-azure.ps1 -SubscriptionId <guid> -ResourceGroup rg-diceus-claims -NamePrefix diceus-claims -GitHubRepo <owner>/<repo>
+#>
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)] [string] $SubscriptionId,
+    [Parameter(Mandatory)] [string] $ResourceGroup,
+    [Parameter(Mandatory)] [ValidatePattern('^[a-z][a-z0-9-]{2,15}$')] [string] $NamePrefix,
+    [Parameter(Mandatory)] [ValidatePattern('^[^/]+/[^/]+$')] [string] $GitHubRepo,
+    [string] $Location = 'westeurope',
+    [string] $SqlAdminPassword,
+    [string] $SqlAppPassword,
+    [string] $JwtSigningKey,
+    [string] $AutoMapperLicenseKey = ''
+)
+
+$ErrorActionPreference = 'Stop'
+
+function New-Secret([int] $length) {
+    # Letters, digits and a few symbols that are safe in connection strings and SQL literals (no quotes, ; or =).
+    $chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789!#%*+-_'.ToCharArray()
+    $bytes = New-Object byte[] $length
+    [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+    $body = -join ($bytes | ForEach-Object { $chars[$_ % $chars.Length] })
+    return "Aa1!$body" # guarantees SQL Server complexity rules
+}
+
+function Invoke-Az {
+    $output = & az @args
+    if ($LASTEXITCODE -ne 0) { throw "az $($args -join ' ') failed" }
+    return $output
+}
+
+if (-not $SqlAdminPassword) { $SqlAdminPassword = New-Secret 28 }
+if (-not $SqlAppPassword) { $SqlAppPassword = New-Secret 28 }
+if (-not $JwtSigningKey) { $JwtSigningKey = New-Secret 48 }
+
+Write-Host "==> Subscription and resource group"
+Invoke-Az account set --subscription $SubscriptionId | Out-Null
+Invoke-Az group create --name $ResourceGroup --location $Location --output none
+
+Write-Host "==> Deploying infra/main.bicep (takes a few minutes)"
+$deployment = Invoke-Az deployment group create `
+    --resource-group $ResourceGroup `
+    --template-file (Join-Path $PSScriptRoot 'main.bicep') `
+    --parameters namePrefix=$NamePrefix location=$Location `
+        sqlAdminPassword=$SqlAdminPassword sqlAppPassword=$SqlAppPassword `
+        jwtSigningKey=$JwtSigningKey autoMapperLicenseKey=$AutoMapperLicenseKey `
+    --query properties.outputs --output json | ConvertFrom-Json
+
+$apiName = $deployment.apiName.value
+$sqlServer = $deployment.sqlServerName.value
+
+Write-Host "==> GitHub Actions identity (OIDC)"
+$appName = "github-$($GitHubRepo.Replace('/', '-'))-deploy"
+$appId = Invoke-Az ad app list --display-name $appName --query '[0].appId' --output tsv
+if (-not $appId) {
+    $appId = Invoke-Az ad app create --display-name $appName --query appId --output tsv
+    Invoke-Az ad sp create --id $appId --output none
+}
+
+$existing = Invoke-Az ad app federated-credential list --id $appId --query '[].name' --output json | ConvertFrom-Json
+$credentials = @(
+    @{ name = 'main-branch'; subject = "repo:${GitHubRepo}:ref:refs/heads/main" },
+    @{ name = 'production-environment'; subject = "repo:${GitHubRepo}:environment:production" }
+)
+foreach ($credential in $credentials) {
+    if ($existing -notcontains $credential.name) {
+        $file = New-TemporaryFile
+        @{
+            name      = $credential.name
+            issuer    = 'https://token.actions.githubusercontent.com'
+            subject   = $credential.subject
+            audiences = @('api://AzureADTokenExchange')
+        } | ConvertTo-Json | Set-Content -Path $file -Encoding utf8
+        Invoke-Az ad app federated-credential create --id $appId --parameters "@$file" --output none
+        Remove-Item $file
+    }
+}
+
+$scope = Invoke-Az group show --name $ResourceGroup --query id --output tsv
+Invoke-Az role assignment create --assignee $appId --role Contributor --scope $scope --output none
+
+$tenantId = Invoke-Az account show --query tenantId --output tsv
+
+$variables = [ordered]@{
+    AZURE_RESOURCE_GROUP   = $ResourceGroup
+    AZURE_WEBAPP_NAME      = $apiName
+    AZURE_SQL_SERVER       = $sqlServer
+    AZURE_SQL_DATABASE     = $deployment.sqlDatabaseName.value
+    AZURE_SQL_ADMIN_LOGIN  = $deployment.sqlAdminLogin.value
+    AZURE_STATIC_WEB_APP   = $deployment.staticWebAppName.value
+}
+$secrets = [ordered]@{
+    AZURE_CLIENT_ID          = $appId
+    AZURE_TENANT_ID          = $tenantId
+    AZURE_SUBSCRIPTION_ID    = $SubscriptionId
+    AZURE_SQL_ADMIN_PASSWORD = $SqlAdminPassword
+    AZURE_SQL_APP_PASSWORD   = $SqlAppPassword
+}
+
+Write-Host "==> GitHub repository settings"
+$gh = Get-Command gh -ErrorAction SilentlyContinue
+if ($gh) {
+    foreach ($item in $variables.GetEnumerator()) { gh variable set $item.Key --repo $GitHubRepo --body $item.Value }
+    foreach ($item in $secrets.GetEnumerator()) { gh secret set $item.Key --repo $GitHubRepo --body $item.Value }
+    Write-Host "Variables and secrets set on $GitHubRepo."
+}
+else {
+    Write-Host "GitHub CLI not found. Add these under Settings > Secrets and variables > Actions:"
+    Write-Host "`nVariables:"; $variables.GetEnumerator() | ForEach-Object { Write-Host "  $($_.Key) = $($_.Value)" }
+    Write-Host "`nSecrets (shown once, keep them safe):"; $secrets.GetEnumerator() | ForEach-Object { Write-Host "  $($_.Key) = $($_.Value)" }
+}
+
+Write-Host "`nDone."
+Write-Host "  API (after the first deployment): $($deployment.apiUrl.value)/swagger"
+Write-Host "  Front end:                        $($deployment.frontEndUrl.value)"
+Write-Host "  Key Vault:                        $($deployment.keyVaultName.value)"
+Write-Host "Push to main (or run 'Deploy backend to Azure' by hand) to deploy."

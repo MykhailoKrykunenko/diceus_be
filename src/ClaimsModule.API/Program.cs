@@ -77,6 +77,9 @@ builder.Services.AddCors(o => o.AddDefaultPolicy(p => p
     .AllowAnyMethod()
     .WithExposedHeaders(HttpRequestContext.CorrelationHeader, "Idempotent-Replayed")));
 
+// /health: used by App Service health checks and the deployment smoke test.
+builder.Services.AddHealthChecks().AddDbContextCheck<ClaimsDbContext>("database");
+
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen(options =>
 {
@@ -116,6 +119,7 @@ app.UseAuthorization();
 app.UseMiddleware<IdempotencyMiddleware>();
 
 app.MapControllers();
+app.MapHealthChecks("/health").AllowAnonymous();
 
 ClaimsModule.Infrastructure.DependencyInjection.RegisterRecurringJobs(app.Services, app.Configuration);
 
