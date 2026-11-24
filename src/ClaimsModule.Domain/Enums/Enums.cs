@@ -30,7 +30,8 @@ public enum ReserveTransactionType { Add, Adjust, Reverse }
 
 public enum ReserveApprovalStatus { AutoApproved, PendingApproval, Approved, Rejected, Cancelled }
 
-public enum GlPostingStatus { NotRequired, Pending, Posted, Failed, Cancelled }
+/// <summary>NotQueued: waiting for approval, no GL job yet. Pending: job queued. Cancelled: rejected or retracted.</summary>
+public enum GlPostingStatus { NotQueued, Pending, Posted, Failed, Cancelled }
 
 public enum PolicyStatus { Active, Expired, Cancelled }
 

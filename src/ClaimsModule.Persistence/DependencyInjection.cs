@@ -1,5 +1,6 @@
 using ClaimsModule.Application.Common.Abstractions;
 using ClaimsModule.Persistence.Interceptors;
+using ClaimsModule.Persistence.Repositories;
 using ClaimsModule.Persistence.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
@@ -17,6 +18,8 @@ public static class DependencyInjection
             ?? throw new InvalidOperationException($"Connection string '{ConnectionStringName}' is not configured.");
 
         services.AddScoped<AuditingSaveChangesInterceptor>();
+        services.AddScoped<PostCommitQueue>();
+        services.AddScoped<IPostCommitActions>(sp => sp.GetRequiredService<PostCommitQueue>());
 
         services.AddDbContext<ClaimsDbContext>((sp, options) =>
         {
@@ -30,6 +33,16 @@ public static class DependencyInjection
 
         services.AddScoped<IUnitOfWork>(sp => sp.GetRequiredService<ClaimsDbContext>());
         services.AddScoped<IClaimNumberGenerator, ClaimNumberGenerator>();
+        services.AddScoped<IAuditLogService, AuditLogService>();
+        services.AddScoped<IReadStore, ReadStore>();
+
+        services.AddScoped<IClaimRepository, ClaimRepository>();
+        services.AddScoped<IPolicyRepository, PolicyRepository>();
+        services.AddScoped<ICauseOfLossCodeRepository, CauseOfLossCodeRepository>();
+        services.AddScoped<IClaimStatusTransitionRepository, ClaimStatusTransitionRepository>();
+        services.AddScoped<IUserRepository, UserRepository>();
+        services.AddScoped<IReservePostingStore, ReservePostingStore>();
+        services.AddScoped<IIdempotencyStore, IdempotencyStore>();
 
         return services;
     }

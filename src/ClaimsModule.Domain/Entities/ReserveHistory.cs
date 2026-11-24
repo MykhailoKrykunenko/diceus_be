@@ -12,6 +12,30 @@ public class ReserveHistory : Entity, ITenantOwned
 {
     private ReserveHistory() { }
 
+    internal ReserveHistory(
+        ClaimReserveComponent component,
+        int changeSequence,
+        ReserveTransactionType transactionType,
+        decimal amount,
+        string changeReason,
+        Guid? submittedByUserId,
+        UserRole? requiredApprovalRole,
+        DateTimeOffset now)
+    {
+        OrganisationId = component.OrganisationId;
+        ClaimId = component.ClaimId;
+        ReserveComponent = component;
+        ChangeSequence = changeSequence;
+        TransactionType = transactionType;
+        Amount = amount;
+        ChangeReason = changeReason;
+        SubmittedByUserId = submittedByUserId;
+        RequiredApprovalRole = requiredApprovalRole;
+        CreatedAt = now;
+        ApprovalStatus = ReserveApprovalStatus.PendingApproval;
+        PostingStatus = GlPostingStatus.NotQueued;
+    }
+
     public Guid OrganisationId { get; private set; }
     public Guid ReserveComponentId { get; private set; }
     public Guid ClaimId { get; private set; }
@@ -54,4 +78,39 @@ public class ReserveHistory : Entity, ITenantOwned
     public DateTimeOffset? UpdatedAt { get; private set; }
 
     public ClaimReserveComponent ReserveComponent { get; private set; } = null!;
+
+    public bool IsPending => ApprovalStatus == ReserveApprovalStatus.PendingApproval;
+
+    public bool IsEffective => ApprovalStatus is ReserveApprovalStatus.AutoApproved or ReserveApprovalStatus.Approved;
+
+    internal void MarkEffective(ReserveApprovalStatus status, decimal previousBalance, Guid? approvedBy, DateTimeOffset now)
+    {
+        ApprovalStatus = status;
+        PreviousBalance = previousBalance;
+        NewBalance = previousBalance + Amount;
+        PostingStatus = GlPostingStatus.Pending;
+        if (status == ReserveApprovalStatus.Approved)
+        {
+            ApprovedByUserId = approvedBy;
+            ApprovedAt = now;
+        }
+    }
+
+    internal void MarkRejected(Guid rejectedBy, string reason, DateTimeOffset now)
+    {
+        ApprovalStatus = ReserveApprovalStatus.Rejected;
+        RejectedByUserId = rejectedBy;
+        RejectedAt = now;
+        RejectionReason = reason;
+        PostingStatus = GlPostingStatus.Cancelled;
+    }
+
+    internal void MarkCancelled(DateTimeOffset now)
+    {
+        ApprovalStatus = ReserveApprovalStatus.Cancelled;
+        CancelledAt = now;
+        PostingStatus = GlPostingStatus.Cancelled;
+    }
+
+    internal void RequeuePosting() => PostingStatus = GlPostingStatus.Pending;
 }

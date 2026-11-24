@@ -2,6 +2,7 @@ using ClaimsModule.Domain.Common;
 using ClaimsModule.Domain.Entities;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
+using Microsoft.EntityFrameworkCore.ValueGeneration;
 
 namespace ClaimsModule.Persistence.Configurations;
 
@@ -19,7 +20,12 @@ internal static class ConfigurationConventions
     public const string UserModified = nameof(UserModified);
     public const string DeletedAt = nameof(DeletedAt);
 
-    /// <summary>PK: UNIQUEIDENTIFIER NOT NULL DEFAULT NEWSEQUENTIALID(), column named {Entity}Id.</summary>
+    /// <summary>
+    /// PK: UNIQUEIDENTIFIER NOT NULL DEFAULT NEWSEQUENTIALID(), column named {Entity}Id.
+    /// EF also generates the value client-side with its SQL Server sequential GUID generator, so a key
+    /// exists as soon as an entity is tracked (domain event handlers need it before the INSERT).
+    /// The column default still covers rows inserted outside EF (seed scripts, the claim number MERGE).
+    /// </summary>
     public static EntityTypeBuilder<T> HasSequentialGuidKey<T>(this EntityTypeBuilder<T> builder, string columnName)
         where T : Entity
     {
@@ -27,7 +33,8 @@ internal static class ConfigurationConventions
         builder.Property(e => e.Id)
             .HasColumnName(columnName)
             .HasDefaultValueSql(SequentialGuid)
-            .ValueGeneratedOnAdd();
+            .ValueGeneratedOnAdd()
+            .HasValueGenerator<SequentialGuidValueGenerator>();
         return builder;
     }
 

@@ -18,6 +18,12 @@ public abstract class AuditableEntity : Entity, IAuditable
 {
     public DateTimeOffset CreatedAt { get; private set; }
     public DateTimeOffset? UpdatedAt { get; private set; }
+
+    /// <summary>
+    /// Marks the row as changed even when no other column changes. Used by the claim for activity
+    /// on child rows (reserves, parties), so its RowVer moves and the SLA clock restarts.
+    /// </summary>
+    protected void Touch(DateTimeOffset now) => UpdatedAt = now;
 }
 
 public interface IAuditable

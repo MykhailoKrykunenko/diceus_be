@@ -11,6 +11,19 @@ public class IdempotencyRecord : Entity, ITenantOwned
 {
     private IdempotencyRecord() { }
 
+    public IdempotencyRecord(
+        Guid organisationId, string key, Guid? userId, string method, string path, string requestHash, DateTimeOffset now, TimeSpan retention)
+    {
+        OrganisationId = organisationId;
+        IdempotencyKey = key;
+        UserId = userId;
+        RequestMethod = method;
+        RequestPath = path;
+        RequestHash = requestHash;
+        CreatedAt = now;
+        ExpiresAt = now + retention;
+    }
+
     public Guid OrganisationId { get; private set; }
     public string IdempotencyKey { get; private set; } = null!;
     public Guid? UserId { get; private set; }
@@ -22,4 +35,13 @@ public class IdempotencyRecord : Entity, ITenantOwned
     public DateTimeOffset CreatedAt { get; private set; }
     public DateTimeOffset? CompletedAt { get; private set; }
     public DateTimeOffset ExpiresAt { get; private set; }
+
+    public bool IsCompleted => CompletedAt is not null;
+
+    public void Complete(int statusCode, string? body, DateTimeOffset now)
+    {
+        ResponseStatusCode = statusCode;
+        ResponseBody = body;
+        CompletedAt = now;
+    }
 }

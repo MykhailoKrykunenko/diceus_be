@@ -1,8 +1,10 @@
+using MediatR;
+
 namespace ClaimsModule.Domain.Common;
 
 /// <summary>
 /// Consistency boundary. Carries the ROWVERSION token for optimistic concurrency
-/// and collects domain events that are dispatched after a successful save.
+/// and collects domain events that the unit of work publishes during save.
 /// </summary>
 public abstract class AggregateRoot : AuditableEntity
 {
@@ -17,7 +19,11 @@ public abstract class AggregateRoot : AuditableEntity
     public void ClearDomainEvents() => _domainEvents.Clear();
 }
 
-public interface IDomainEvent
+/// <summary>
+/// Something that happened in the domain. Events carry entity references, not ids:
+/// keys are assigned when the entity is tracked, so handlers read them at dispatch time.
+/// </summary>
+public interface IDomainEvent : INotification
 {
     DateTimeOffset OccurredAt { get; }
 }

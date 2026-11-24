@@ -20,4 +20,7 @@ public static class AuditEventTypes
     public const string SlaBreachDetected = "SLA_BREACH_DETECTED";
     public const string ValidationIssueAdded = "VALIDATION_ISSUE_ADDED";
     public const string ReserveLimitOverrideSet = "RESERVE_LIMIT_OVERRIDE_SET";
+    public const string ValidationIssueAcknowledged = "VALIDATION_ISSUE_ACKNOWLEDGED";
+    public const string PolicyLinked = "POLICY_LINKED";
+    public const string GlPostingRequeued = "GL_POSTING_REQUEUED";
 }

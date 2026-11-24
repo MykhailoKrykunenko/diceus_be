@@ -1,8 +1,8 @@
 # Claims Module: Architecture
 
-> Status: solution skeleton and database design are in place. Endpoint business logic,
-> Hangfire jobs, blob storage and the Angular front end come next. Sections marked
-> *(planned)* describe intent, not yet code.
+> Status: database, domain model, CQRS handlers for FNOL and reserves, the API and the
+> GL posting job are in place. Blob storage, the SLA job, the Angular front end, CI/CD and
+> Azure come next. Sections marked *(planned)* describe intent, not yet code.
 
 ## 1. Solution structure
 
@@ -14,10 +14,12 @@ ClaimsModule.sln
 │   │                                abstractions (IUnitOfWork, ICurrentUser, ICurrentTenant, IClaimNumberGenerator).
 │   ├── ClaimsModule.Persistence     EF Core DbContext, IEntityTypeConfiguration classes, migrations,
 │   │                                seed data, save interceptor, claim number generator.
-│   ├── ClaimsModule.Infrastructure  External services: blob storage, Hangfire jobs (planned).
-│   └── ClaimsModule.API             Controllers, middleware, request context (user / tenant / correlation id).
+│   ├── ClaimsModule.Infrastructure  External services: Hangfire GL posting job; blob storage (planned).
+│   └── ClaimsModule.API             Controllers, middleware, mock JWT, request context (user / tenant / correlation id).
 ├── tests/
-│   └── ClaimsModule.Persistence.Tests   Integration tests against a real SQL Server (LocalDB).
+│   ├── ClaimsModule.Domain.Tests        Unit tests: state machine, reserve authority, rules.
+│   ├── ClaimsModule.Persistence.Tests   Schema tests against a real SQL Server (LocalDB).
+│   └── ClaimsModule.Api.Tests           End-to-end HTTP tests (WebApplicationFactory + LocalDB).
 └── db/InitialCreate.sql             Idempotent script generated from the migrations (schema + seed).
 ```
 
@@ -71,7 +73,7 @@ ReserveHistory / ClaimDocuments / ... *─0..1 Users (submitted, approved, rejec
 
 | Rule | How it is implemented |
 |---|---|
-| PK `UNIQUEIDENTIFIER DEFAULT NEWSEQUENTIALID()` | `HasSequentialGuidKey("{Entity}Id")`. Keys are store-generated; EF reads them back after insert. |
+| PK `UNIQUEIDENTIFIER DEFAULT NEWSEQUENTIALID()` | `HasSequentialGuidKey("{Entity}Id")`. The column default is `NEWSEQUENTIALID()`; EF also generates the value client-side with its SQL Server sequential GUID generator (decision 21). |
 | Money `DECIMAL(19,4)` | Model-wide convention `Properties<decimal>().HavePrecision(19, 4)`. |
 | Time `DATETIMEOFFSET(7)`, UTC | All timestamps are `DateTimeOffset`; values come from `TimeProvider.GetUtcNow()`. Policy dates are `DATE` (`DateOnly`) as spec 9.10 says. |
 | Enums | Stored as `NVARCHAR(50)` strings via value conversion. Readable data, and reordering enum members cannot corrupt it. |
@@ -102,7 +104,7 @@ ReserveHistory / ClaimDocuments / ... *─0..1 Users (submitted, approved, rejec
 
 8. **Reserve ledger: "insert-only" applies to the money, not to the workflow.** The FRS says reserve rows are never updated, but also that approval changes their status and the GL job sets `PostingStatus = Posted`. Resolution: `Amount`, `ChangeSequence`, `TransactionType`, `ChangeReason` and the submitter never change; workflow columns move forward only (`PendingApproval → Approved | Rejected | Cancelled`, `Pending → Posted | Failed`). Any change to the amount is a new row. Rejected and cancelled rows stay in history.
 
-9. **`Amount` is a signed delta; balances are filled when the transaction takes effect.** `PreviousBalance` / `NewBalance` are NULL while pending and set on auto-approval or approval, so they are correct even if other transactions were approved in between. A check constraint enforces `NewBalance = PreviousBalance + Amount`. Planned API semantics: `Add` and `Adjust` carry a non-zero delta, `Reverse` brings the component back to zero; the authority threshold is applied to `|Amount|` of the single transaction (spec 6.3).
+9. **`Amount` is a signed delta; balances are filled when the transaction takes effect.** `PreviousBalance` / `NewBalance` are NULL while pending and set on auto-approval or approval, so they are correct even if other transactions were approved in between. A check constraint enforces `NewBalance = PreviousBalance + Amount`. API semantics: `Add` opens or increases a component (amount > 0, or non-zero for `SubrogationRecoverable`); `Adjust` carries a signed non-zero delta; `Reverse` ignores the amount and brings the component back to zero. The authority threshold applies to `|Amount|` of the single transaction (spec 6.3), so a large decrease also needs approval. A change that would take a non-subrogation balance below zero is rejected at submission and again at approval, because other transactions may have been approved in between.
 
 10. **`CurrentAmount` is stored, not computed on read.** The FRS calls it "computed". It is a projection of `ReserveHistory` updated in the same transaction as the ledger row, protected by the component's `RowVer`, so concurrent approvals cannot lose an update. Pending amounts are summed from the ledger when needed. A check constraint keeps it non-negative except for `SubrogationRecoverable`.
 
@@ -110,7 +112,7 @@ ReserveHistory / ClaimDocuments / ... *─0..1 Users (submitted, approved, rejec
 
 12. **No soft delete on `ReserveHistory` and `ClaimAuditLog`.** The FRS asks for soft delete on all transactional tables, but these two are ledgers: deleting a row (even softly) would falsify balances or history. Corrections are new rows (`Reverse` transaction, new audit event).
 
-13. **Audit log append-only, enforced three times.** (a) Written only through `IAuditLogService` *(planned)*; (b) the save interceptor throws on any update or delete of an `IAppendOnly` entity; (c) an `INSTEAD OF UPDATE, DELETE` trigger in SQL Server rejects tampering from any client. Spec 14.2 also asks that the application account has no UPDATE/DELETE rights; in Azure SQL that is a `DENY UPDATE, DELETE ON dbo.ClaimAuditLog TO <app user>` in the deployment step, since the migration does not know the deployment's user name. No FK on `CreatedByUserId`, so system actors (Hangfire) and future user clean-up never block the log.
+13. **Audit log append-only, enforced three times.** (a) Written only through `IAuditLogService`; (b) the save interceptor throws on any update or delete of an `IAppendOnly` entity; (c) an `INSTEAD OF UPDATE, DELETE` trigger in SQL Server rejects tampering from any client. Spec 14.2 also asks that the application account has no UPDATE/DELETE rights; in Azure SQL that is a `DENY UPDATE, DELETE ON dbo.ClaimAuditLog TO <app user>` in the deployment step, since the migration does not know the deployment's user name. No FK on `CreatedByUserId`, so system actors (Hangfire) and future user clean-up never block the log.
 
 14. **Claim numbers: counter table + `MERGE ... WITH (HOLDLOCK) ... OUTPUT`.** The FRS allows a `SEQUENCE` or a counter table but also says "no gaps". A `SEQUENCE` leaks values on rollback, so a counter row per `(OrganisationId, Year)` is incremented inside the claim-creation transaction: a failed insert rolls the number back. `HOLDLOCK` serialises concurrent callers and makes the first claim of a year safe. The cost is that claim creations in one tenant serialise on that row until commit, which is acceptable at FNOL volumes. The generator refuses to run outside a transaction. The counter resets each year because the year is part of the number. Soft-deleted claims keep their numbers, and the unique index on `(OrganisationId, ClaimNumber)` is not filtered by `IsDeleted`. A check constraint enforces the `CLM-YYYY-NNNNNNN` format.
 
@@ -126,26 +128,126 @@ ReserveHistory / ClaimDocuments / ... *─0..1 Users (submitted, approved, rejec
 
 20. **AutoMapper 16** is used because 14.x has known high-severity advisories. Versions 15+ need a licence key (free Community licence); it is read from `AutoMapper:LicenseKey`, and without one AutoMapper only logs a warning. **MediatR stays on 12.5**, the last version under the original licence, as the assessment asks for 12+.
 
-## 5. Persistence mechanics
+21. **Keys are generated client-side as sequential GUIDs; the database default stays.** Domain events are dispatched inside the save, before the INSERT, and their audit rows need the claim's key. EF's `SequentialGuidValueGenerator` produces GUIDs ordered the way SQL Server sorts them, so the index benefit of `NEWSEQUENTIALID()` is kept, and the column default still serves rows written outside EF.
 
-- **Unit of Work.** `ClaimsDbContext` implements `IUnitOfWork`. `ExecuteInTransactionAsync` wraps work in one transaction under the SQL Server retry strategy; it is needed whenever raw SQL (the claim number counter) and EF changes must commit together.
+22. **FNOL rejects what cannot be stored and persists what is merely incomplete.** The FRS lists "loss date in the future", "invalid cause code" and "no claimant" all as Critical. It also says a claim with critical issues stays in Draft, and its error example (10.4) is a 422 for a future loss date. Resolution: request-level rules (future loss date, description under 20 characters, unknown or inactive cause code, unknown policy) are FluentValidation rules in the MediatR pipeline and return 422 with nothing stored. Completeness gaps that a Draft may legitimately have become persisted `ClaimValidationIssues`: no Claimant (Critical, BR-C-03), no policy (Warning, BR-C-06), loss date outside the policy period (Warning, BR-C-02), no risk objects (Warning). Issues resolve themselves when the data is fixed; warnings can also be acknowledged with a note. `POST /api/claims/{id}/validate` re-runs the rules (spec 5.4) and also re-checks the cause code, which may have been deactivated since FNOL.
+
+23. **Draft to Open assigns the handler.** The FRS says an Open claim has an assigned handler. If none was given at FNOL, the user who opens the claim becomes the handler.
+
+24. **`ClosureReason` holds the reason a claim ended**, for both Closed and Withdrawn. Every status change also writes its reason to the audit log.
+
+25. **Reopened is passed through, not stayed in.** Closed to Reopened needs Supervisor and a reason; the claim then moves straight on to Open in the same save, and both changes are audited. Reopened to Open is marked `AUTOMATIC` in the transitions table and cannot be requested by a client.
+
+26. **Closing with open reserves (CC-04) needs an explicit confirmation.** If any component still has a positive balance, closing is refused with a `CC-04` entry until the request sends `confirmOpenReserves: true` and a non-empty reason, which is stored as the closure note.
+
+27. **The claim cap (BR-R-05) counts gross exposure.** The $10,000,000 limit is checked against the sum of approved positive balances, excluding `SubrogationRecoverable`, so an expected recovery cannot be used to lift the cap. A submission that would cross the cap always needs a Manager (even under $10,000) and returns a warning. Approval is refused until a Manager sets the override on the claim (`POST /api/claims/{id}/reserve-limit-override`).
+
+28. **Rejecting needs the same authority as approving.** The FRS gives approve and reject to Supervisor or Manager, so a Supervisor cannot reject a transaction that needs Manager approval. Rejecting your own transaction is allowed; retracting is the normal route for that.
+
+29. **Reserve and party changes touch the claim.** They update the claim's `UpdatedAt`, which moves its `RowVer`. Two concurrent reserve operations on one claim therefore cannot both pass the cap check: the second gets HTTP 409. It also restarts the SLA clock, since the claim was worked on.
+
+30. **GL jobs are enqueued after commit.** The job must never run for a transaction that rolled back, and the idempotency key is a computed column that exists only after the INSERT. Event handlers register the enqueue with `IPostCommitActions`, and the unit of work runs those actions after the commit. If the process dies in between, the posting stays `Pending` and visible; a sweep job for that case is a possible addition.
+
+31. **`Idempotency-Key` is handled by middleware.** For POST, PUT and DELETE under `/api`, the first request stores an in-progress record (unique per tenant and key) and then its response. A repeat with the same body replays it with `Idempotent-Replayed: true`; a repeat while the first is still running gets 409; the same key with a different body gets 422. Responses with status 500 or above are not stored, so the client can retry. Records expire after 24 hours.
+
+32. **Mock authentication issues real JWTs.** `POST /api/auth/token` signs a token for one of the seeded users (claims `sub`, `role`, `org`, `name`). The API validates Bearer tokens normally, so moving to a real identity provider changes configuration, not code. The signing key comes from `Jwt:SigningKey`; `appsettings.Development.json` holds a local-only key.
+
+## 5. CQRS flow
+
+```
+HTTP request
+  -> CorrelationIdMiddleware (X-Correlation-Id) -> JWT authentication -> IdempotencyMiddleware
+  -> Controller (thin: route + body to a command or query)
+  -> MediatR pipeline: ValidationBehaviour runs the FluentValidation validators (422 on failure)
+  -> Command handler
+       loads the aggregate through IClaimRepository
+       calls a domain method (Claim.SubmitReserve, Claim.ChangeStatus, ...) that enforces the rules and raises events
+       IUnitOfWork.SaveChangesAsync:
+         1. publish domain events through MediatR
+              AuditTrailHandlers -> IAuditLogService adds ClaimAuditLog rows to the same context
+              GlPostingHandlers  -> IGlPostingScheduler registers a post-commit enqueue
+         2. one SaveChanges (interceptor stamps audit columns, tenant, soft delete)
+         3. after commit: post-commit actions (Hangfire enqueue)
+  -> Query handler
+       IReadStore: untracked IQueryable + AutoMapper ProjectTo, so only the needed columns are read
+  -> ApiExceptionHandler
+       ValidationException / DomainException -> 422 (spec 10.4 body, plus ruleCode / allowedTransitions)
+       NotFoundException -> 404, ConcurrencyConflictException -> 409, UnauthenticatedException -> 401
+```
+
+Commands change state; queries only read. The Application layer has no EF Core reference.
+`CreateClaimCommand` runs inside `ExecuteInTransactionAsync`, because the claim number counter is raw SQL that
+must commit or roll back with the claim. Under the retry strategy a transient failure restarts the whole unit
+with a cleared change tracker.
+
+## 6. Domain events
+
+| Event | Raised by | Handled by |
+|---|---|---|
+| `ClaimCreated` | `Claim.Register` | Audit `CLAIM_CREATED` |
+| `ClaimStatusChanged` | `Claim.ChangeStatus` | Audit `STATUS_CHANGED`, plus `CLAIM_CLOSED` / `CLAIM_REOPENED` |
+| `ClaimPolicyLinked` | `Claim.LinkPolicy` | Audit `POLICY_LINKED` |
+| `ClaimPartyAdded` / `ClaimPartyRemoved` | `Claim.AddParty` / `RemoveParty` | Audit `PARTY_ADDED` / `PARTY_REMOVED` |
+| `ValidationIssueRaised` / `ValidationIssueAcknowledged` | issue sync / `AcknowledgeIssue` | Audit `VALIDATION_ISSUE_ADDED` / `VALIDATION_ISSUE_ACKNOWLEDGED` |
+| `ReserveLimitOverrideSet` | `Claim.SetReserveLimitOverride` | Audit `RESERVE_LIMIT_OVERRIDE_SET` |
+| `ReserveTransactionSubmitted` | `ClaimReserveComponent.Submit` | Audit `RESERVE_CREATED` |
+| `ReserveTransactionApproved` | auto-approval or `Approve` | Audit `RESERVE_AUTO_APPROVED` / `RESERVE_APPROVED`; schedule the GL job |
+| `ReserveTransactionRejected` / `Retracted` | `Reject` / `Retract` | Audit `RESERVE_REJECTED` (reason in OldValue) / `RESERVE_RETRACTED` |
+| `ReservePostingRequeued` | `Claim.RetryReservePosting` | Audit `GL_POSTING_REQUEUED`; schedule the GL job again |
+
+Events carry entity references, and handlers read keys at dispatch time. Dispatch repeats until no handler
+raises new events (bounded at 10 rounds).
+
+## 7. Background jobs
+
+**`PostGlReserveChangeJob`** (Hangfire fire-and-forget, `[AutomaticRetry(Attempts = 5)]`). Arguments: organisation,
+`ReserveHistoryId`, `ClaimId`, `IdempotencyKey`. It runs inside an `AmbientContext` scope for its tenant, so query
+filters and audit stamping work without an HTTP request. In one transaction it:
+
+1. loads the transaction, and skips it if it does not exist, does not match the key, or is already `Posted`;
+2. runs `UPDATE ReserveHistory SET PostingStatus = 'Posted', PostingJobId, PostedAt WHERE id = @id AND ApprovalStatus IN (AutoApproved, Approved) AND PostingStatus IN (Pending, Failed)`;
+3. only if that UPDATE changed a row, writes the `GL_POSTING_SIMULATED` audit entry (Dr "Change in Outstanding Reserves" / Cr "Outstanding Loss Reserves", amount, key, job id) and commits.
+
+A re-run, or two runs at the same moment, find nothing to update and exit, so the audit trail never gets a duplicate.
+If the body throws, the transaction rolls back the status and the audit row together, and Hangfire retries.
+On the last retry the job sets `PostingStatus = Failed` and writes `GL_POSTING_FAILED`; `POST .../reserves/{txnId}/retry-posting`
+queues it again.
+
+**`SlaMonitoringJob`** *(planned)*: every 15 minutes, audit `SLA_BREACH_DETECTED` for Draft and Open claims not updated
+for 48 hours, at most once per 24 hours per claim.
+
+Hangfire keeps its state in the `HangFire` schema of the same database and creates those tables itself.
+`BackgroundJobs:Enabled = false` switches it off (used by the tests); the dashboard is at `/hangfire` in Development only.
+
+## 8. Persistence mechanics
+
+- **Unit of Work.** `ClaimsDbContext` implements `IUnitOfWork`: event dispatch, one SaveChanges, post-commit actions. `ExecuteInTransactionAsync` wraps work in one transaction under the SQL Server retry strategy.
+- **Repositories** load whole aggregates for commands (`IClaimRepository.GetForUpdateAsync`, split query). Reads use `IReadStore`.
 - **Save interceptor** (`AuditingSaveChangesInterceptor`): stamps `CreatedAt` / `UpdatedAt` / `UserCreated` / `UserModified`, stamps `OrganisationId` on insert and forbids changing it, converts deletes into soft deletes, rejects changes to append-only rows.
-- **Query filters** are built once per entity type from the `ITenantOwned` / `ISoftDeletable` markers and read the tenant from the context instance, so each request sees only its organisation. `IgnoreQueryFilters()` is used deliberately (e.g. to show soft-deleted rows in tests).
+- **Query filters** are built once per entity type from the `ITenantOwned` / `ISoftDeletable` markers and read the tenant from the context instance, so each request sees only its organisation.
 
-## 6. Verification so far
+## 9. API surface
 
-`tests/ClaimsModule.Persistence.Tests` builds a fresh database from the migrations and checks:
+| Area | Endpoints |
+|---|---|
+| Auth (mock) | `GET /api/auth/users`, `POST /api/auth/token` |
+| Claims | `POST /api/claims`, `GET /api/claims`, `GET /api/claims/{id}`, `PUT /api/claims/{id}/status`, `GET /api/claims/{id}/audit`, `PUT /api/claims/{id}/policy`, `PUT /api/claims/{id}/notes`, `POST /api/claims/{id}/validate`, `POST /api/claims/{id}/validation-issues/{issueId}/acknowledge`, `POST /api/claims/{id}/reserve-limit-override` |
+| Parties | `POST /api/claims/{id}/parties`, `DELETE /api/claims/{id}/parties/{partyId}` |
+| Reserves | `POST /api/claims/{id}/reserves`, `GET /api/claims/{id}/reserves`, `POST .../reserves/{txnId}/approve`, `.../reject`, `.../retract`, `.../retry-posting` |
+| Reference | `GET /api/reference/cause-of-loss-codes?perilCategory=`, `GET /api/reference/claim-statuses`, `GET /api/policies/search?q=`, `GET /api/policies/{id}/coverage` |
 
-- 40 parallel claim number allocations produce exactly 1..40 with no duplicates or gaps;
-- a rolled-back allocation does not consume a number, and allocation outside a transaction is refused;
-- a claim graph saves with database-generated keys, tenant, audit columns and `RowVer`; another tenant cannot see it; deleting it is a soft delete that cascades to the loss event;
-- the audit log rejects update and delete both in EF and in raw SQL (trigger);
-- `ReserveHistory.IdempotencyKey` is derived by the database and `(component, sequence)` cannot repeat.
+Role checks happen in two places. `[Authorize(Roles = ...)]` on approve, reject and override gives a handler 403 straight away;
+the domain then checks the exact authority for the amount (422 with the spec message) and self-approval.
 
-## 7. Next steps (planned)
+## 10. Verification
 
-- CQRS handlers for FNOL, status transitions, parties, reserves; domain methods on `Claim` and `ClaimReserveComponent`; domain events (`ClaimCreated`, `ReserveApproved`, ...) dispatched after save and turned into audit rows.
-- `IAuditLogService`, error middleware (422 shape of spec 10.4), mock JWT auth, `Idempotency-Key` middleware.
-- Hangfire: `PostGLReserveChangeJob` (idempotent on the key above), `SlaMonitoringJob` every 15 minutes.
-- `IStorageService` with Azure Blob and local file system implementations.
+- `ClaimsModule.Domain.Tests` (26): authority thresholds, auto-approval, pending without a balance change, self-approval, Supervisor vs Manager limits, reject and resubmit, retract by the submitter only, policy required before reserves, negative balances only for subrogation, adjust and reverse, the claim cap with override, and the state machine (invalid transitions with the allowed list, open conditions, acknowledged warnings, withdrawal reason, pending payment, closure CC-01 to CC-04, reopen to open, last-claimant protection).
+- `ClaimsModule.Persistence.Tests` (6): gap-free parallel claim numbers, rollback, soft delete, tenant isolation, append-only audit (EF and SQL trigger), computed idempotency key.
+- `ClaimsModule.Api.Tests` (9): 401 without a token; FNOL in one call with its audit trail; 422 body in the spec format; invalid transition lists the allowed statuses; an expired-policy warning blocks opening until acknowledged; supervisor approval, 403 for a handler, 422 for self-approval, reserve totals; the GL job run twice writes one audit row; `Idempotency-Key` replay, and reuse with a different body; reference data and policy search.
+- Manual check with Hangfire running: an FNOL with a $4,000 initial reserve was auto-approved and posted by a real Hangfire job within seconds.
+
+## 11. Next steps (planned)
+
+- `IStorageService` (Azure Blob and local file system), document upload and SAS download.
+- `SlaMonitoringJob`.
 - Angular front end, CI/CD, Azure deployment.
