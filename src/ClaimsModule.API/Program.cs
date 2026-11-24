@@ -92,7 +92,8 @@ builder.Services.AddSwaggerGen(options =>
     {
         [new OpenApiSecurityScheme { Reference = new OpenApiReference { Type = ReferenceType.SecurityScheme, Id = "Bearer" } }] = []
     });
-    options.CustomSchemaIds(t => t.FullName?.Replace("+", ".") ?? t.Name);
+    // Readable schema names: PagedResult<AuditEntryDto> becomes "PagedResultOfAuditEntryDto".
+    options.CustomSchemaIds(SchemaId);
     var xml = Path.Combine(AppContext.BaseDirectory, "ClaimsModule.API.xml");
     if (File.Exists(xml))
     {
@@ -124,6 +125,11 @@ if (app.Configuration.GetValue(ClaimsModule.Infrastructure.DependencyInjection.B
 }
 
 app.Run();
+
+static string SchemaId(Type type) =>
+    type.IsGenericType
+        ? $"{type.Name[..type.Name.IndexOf('`')]}Of{string.Join("And", type.GetGenericArguments().Select(SchemaId))}"
+        : type.Name;
 
 /// <summary>Entry point marker for WebApplicationFactory in integration tests.</summary>
 public partial class Program;
