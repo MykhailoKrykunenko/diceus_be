@@ -53,6 +53,11 @@ public sealed class ClaimsMappingProfile : Profile
         CreateMap<ClaimAuditLog, AuditEntryDto>()
             .ForMember(d => d.CreatedByName, o => o.Ignore());
 
+        CreateMap<ClaimDocument, Features.Documents.ClaimDocumentDto>()
+            .ForMember(d => d.UploadedByName, o => o.Ignore())
+            .ForMember(d => d.DownloadUrl, o => o.Ignore())
+            .ForMember(d => d.DownloadUrlExpiresAt, o => o.Ignore());
+
         CreateMap<Policy, PolicyDto>();
         CreateMap<CauseOfLossCode, CauseOfLossCodeDto>();
         CreateMap<User, UserDto>();

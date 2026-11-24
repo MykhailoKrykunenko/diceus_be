@@ -117,6 +117,8 @@ app.UseMiddleware<IdempotencyMiddleware>();
 
 app.MapControllers();
 
+ClaimsModule.Infrastructure.DependencyInjection.RegisterRecurringJobs(app.Services, app.Configuration);
+
 if (app.Configuration.GetValue(ClaimsModule.Infrastructure.DependencyInjection.BackgroundJobsEnabledKey, true)
     && app.Environment.IsDevelopment())
 {

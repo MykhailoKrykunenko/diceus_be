@@ -156,6 +156,23 @@ public class Claim : AggregateRoot, ITenantOwned, ISoftDeletable
         return riskObject;
     }
 
+    // ------------------------------------------------------------------ documents
+
+    /// <summary>
+    /// Records an uploaded document (spec 13). Allowed in any status: paperwork often arrives after closure.
+    /// The file itself is already in storage at <paramref name="blobPath"/>.
+    /// </summary>
+    public ClaimDocument AddDocument(
+        DocumentType documentType, string documentName, string blobPath, string contentType, long fileSizeBytes,
+        Guid? uploadedBy, string? notes, DateTimeOffset now)
+    {
+        var document = new ClaimDocument(this, documentType, documentName, blobPath, contentType, fileSizeBytes, uploadedBy, notes, now);
+        _documents.Add(document);
+        Touch(now);
+        Raise(new ClaimDocumentUploaded(this, document, now));
+        return document;
+    }
+
     // ------------------------------------------------------------------ policy, notes, override
 
     public void LinkPolicy(Policy policy, DateTimeOffset now)
@@ -423,6 +440,24 @@ public class Claim : AggregateRoot, ITenantOwned, ISoftDeletable
         }
 
         return new ReserveSubmission(component, transaction, warnings);
+    }
+
+    /// <summary>
+    /// PUT semantics for a reserve (assessment 3.3.3): set the component to <paramref name="newAmount"/>.
+    /// Recorded as an Adjust transaction for the difference, with the usual authority checks.
+    /// </summary>
+    public ReserveSubmission SetReserveAmount(Guid componentId, decimal newAmount, string changeReason, Guid? submittedBy, DateTimeOffset now)
+    {
+        var component = _reserveComponents.SingleOrDefault(c => c.Id == componentId)
+            ?? throw new DomainException("ReserveComponentId", "Reserve component was not found on this claim.");
+
+        var delta = newAmount - component.CurrentAmount;
+        if (delta == 0)
+        {
+            throw new DomainException("ReserveAmount", $"The {component.Component} reserve is already {newAmount:0.00}.");
+        }
+
+        return SubmitReserve(component.Component, ReserveTransactionType.Adjust, delta, changeReason, submittedBy, now);
     }
 
     public ReserveHistory ApproveReserve(Guid transactionId, Guid approverId, UserRole? approverRole, DateTimeOffset now)

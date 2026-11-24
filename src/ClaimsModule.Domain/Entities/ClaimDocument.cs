@@ -8,6 +8,22 @@ public class ClaimDocument : AuditableEntity, ITenantOwned, ISoftDeletable
 {
     private ClaimDocument() { }
 
+    internal ClaimDocument(
+        Claim claim, DocumentType documentType, string documentName, string blobPath, string contentType,
+        long fileSizeBytes, Guid? uploadedByUserId, string? notes, DateTimeOffset now)
+    {
+        OrganisationId = claim.OrganisationId;
+        ClaimId = claim.Id;
+        DocumentType = documentType;
+        DocumentName = documentName;
+        BlobPath = blobPath;
+        ContentType = contentType;
+        FileSizeBytes = fileSizeBytes;
+        UploadedByUserId = uploadedByUserId;
+        UploadedAt = now;
+        Notes = notes;
+    }
+
     public Guid OrganisationId { get; private set; }
     public Guid ClaimId { get; private set; }
     public DocumentType DocumentType { get; private set; }

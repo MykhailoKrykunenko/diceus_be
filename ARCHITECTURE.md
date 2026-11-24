@@ -1,8 +1,8 @@
 # Claims Module: Architecture
 
-> Status: database, domain model, CQRS handlers for FNOL and reserves, the API and the
-> GL posting job are in place. Blob storage, the SLA job, the Angular front end, CI/CD and
-> Azure come next. Sections marked *(planned)* describe intent, not yet code.
+> Status: the backend is complete: database, domain model, CQRS handlers, API, documents,
+> GL posting and SLA jobs. The Angular front end, CI/CD and Azure deployment come next.
+> Sections marked *(planned)* describe intent, not yet code.
 
 ## 1. Solution structure
 
@@ -14,13 +14,15 @@ ClaimsModule.sln
 │   │                                abstractions (IUnitOfWork, ICurrentUser, ICurrentTenant, IClaimNumberGenerator).
 │   ├── ClaimsModule.Persistence     EF Core DbContext, IEntityTypeConfiguration classes, migrations,
 │   │                                seed data, save interceptor, claim number generator.
-│   ├── ClaimsModule.Infrastructure  External services: Hangfire GL posting job; blob storage (planned).
+│   ├── ClaimsModule.Infrastructure  External services: document storage (Azure Blob / local), Hangfire jobs.
 │   └── ClaimsModule.API             Controllers, middleware, mock JWT, request context (user / tenant / correlation id).
 ├── tests/
 │   ├── ClaimsModule.Domain.Tests        Unit tests: state machine, reserve authority, rules.
 │   ├── ClaimsModule.Persistence.Tests   Schema tests against a real SQL Server (LocalDB).
 │   └── ClaimsModule.Api.Tests           End-to-end HTTP tests (WebApplicationFactory + LocalDB).
-└── db/InitialCreate.sql             Idempotent script generated from the migrations (schema + seed).
+├── db/InitialCreate.sql             Idempotent script generated from the migrations (schema + seed).
+├── db/deploy/audit-log-permissions.sql   DENY UPDATE, DELETE on the audit log for the app account.
+└── docker-compose.yml               SQL Server 2022 + Azurite for local development.
 ```
 
 Dependencies point inwards: `API → Application, Persistence, Infrastructure`; `Persistence, Infrastructure → Application → Domain`.
@@ -152,6 +154,20 @@ ReserveHistory / ClaimDocuments / ... *─0..1 Users (submitted, approved, rejec
 
 32. **Mock authentication issues real JWTs.** `POST /api/auth/token` signs a token for one of the seeded users (claims `sub`, `role`, `org`, `name`). The API validates Bearer tokens normally, so moving to a real identity provider changes configuration, not code. The signing key comes from `Jwt:SigningKey`; `appsettings.Development.json` holds a local-only key.
 
+33. **Documents keep the spec path and never overwrite.** Files go to `claim-documents/{organisationId}/{claimId}/{sanitisedFilename}` (BR-D-01). Because two uploads may share a name, a repeat gets ` (2)`, ` (3)` and so on before the extension. Sanitising keeps only the last path segment, collapses `..`, and allows letters, digits, space and `.-_()`.
+
+34. **Bytes first, then metadata, with compensation.** The upload handler stores the file before saving the `ClaimDocuments` row, so a row never points at a missing file. If the save fails, the file is deleted again. Uploads are allowed in any claim status, because paperwork often arrives after closure.
+
+35. **Upload validation checks type and extension together.** Only PDF, JPEG, PNG, DOCX, XLSX, TXT and CSV up to 50 MB are accepted, and the file extension must match the declared content type, so `photo.png` sent as `application/pdf` is refused.
+
+36. **The local provider imitates SAS links.** With `Storage:Provider = LocalFileSystem`, a download link is `/api/files/{token}`, where the token is the storage path sealed with ASP.NET Data Protection and limited to one hour. It needs no Bearer token, like a SAS link, and a changed or expired token gets 404. With Azure Blob the link is a real read-only SAS, signed with the account key, or with a user delegation key under managed identity.
+
+37. **The SLA job scans all tenants on purpose.** It is a system job, so it bypasses the tenant filter (not the soft-delete check) and writes each organisation's audit rows inside that tenant's scope. "Not updated for 48 hours" uses `UpdatedAt`, or `CreatedAt` for claims never updated; party, reserve and document activity counts as an update (decision 29). The job never changes status (decision 3), skips claims flagged in the last 24 hours, and runs with `DisableConcurrentExecution` so two servers cannot flag the same claim twice.
+
+38. **`PUT /api/claims/{id}/reserves/{reserveId}` sets a target amount.** The assessment asks for "change the amount"; the request carries the new amount and the server records an `Adjust` for the difference, with the authority check on that difference. Asking for the current amount is a 422.
+
+39. **Validation error keys are the spec's field names.** Validators use `OverridePropertyName`, so errors arrive under `LossDate`, `ReserveAmount`, `PolicyId`, `File` and so on, matching spec 8 and 10.4.
+
 ## 5. CQRS flow
 
 ```
@@ -213,8 +229,10 @@ If the body throws, the transaction rolls back the status and the audit row toge
 On the last retry the job sets `PostingStatus = Failed` and writes `GL_POSTING_FAILED`; `POST .../reserves/{txnId}/retry-posting`
 queues it again.
 
-**`SlaMonitoringJob`** *(planned)*: every 15 minutes, audit `SLA_BREACH_DETECTED` for Draft and Open claims not updated
-for 48 hours, at most once per 24 hours per claim.
+**`SlaMonitoringJob`** (recurring, `*/15 * * * *` UTC, registered at start-up): finds Draft and Open claims not updated
+for 48 hours whose last `SLA_BREACH_DETECTED` is older than 24 hours (one query, using the
+`(OrganisationId, Status, UpdatedAt)` and `(ClaimId, EventType, CreatedAt)` indexes), and writes
+"Claim has not been updated in 48 hours" to each one's audit log. Status is not changed. See decision 37.
 
 Hangfire keeps its state in the `HangFire` schema of the same database and creates those tables itself.
 `BackgroundJobs:Enabled = false` switches it off (used by the tests); the dashboard is at `/hangfire` in Development only.
@@ -233,7 +251,8 @@ Hangfire keeps its state in the `HangFire` schema of the same database and creat
 | Auth (mock) | `GET /api/auth/users`, `POST /api/auth/token` |
 | Claims | `POST /api/claims`, `GET /api/claims`, `GET /api/claims/{id}`, `PUT /api/claims/{id}/status`, `GET /api/claims/{id}/audit`, `PUT /api/claims/{id}/policy`, `PUT /api/claims/{id}/notes`, `POST /api/claims/{id}/validate`, `POST /api/claims/{id}/validation-issues/{issueId}/acknowledge`, `POST /api/claims/{id}/reserve-limit-override` |
 | Parties | `POST /api/claims/{id}/parties`, `DELETE /api/claims/{id}/parties/{partyId}` |
-| Reserves | `POST /api/claims/{id}/reserves`, `GET /api/claims/{id}/reserves`, `POST .../reserves/{txnId}/approve`, `.../reject`, `.../retract`, `.../retry-posting` |
+| Reserves | `POST /api/claims/{id}/reserves`, `PUT /api/claims/{id}/reserves/{reserveId}`, `GET /api/claims/{id}/reserves`, `POST .../reserves/{txnId}/approve`, `.../reject`, `.../retract`, `.../retry-posting` |
+| Documents | `POST /api/claims/{id}/documents` (multipart), `GET /api/claims/{id}/documents` (with one-hour links), `GET /api/files/{token}` (local provider only) |
 | Reference | `GET /api/reference/cause-of-loss-codes?perilCategory=`, `GET /api/reference/claim-statuses`, `GET /api/policies/search?q=`, `GET /api/policies/{id}/coverage` |
 
 Role checks happen in two places. `[Authorize(Roles = ...)]` on approve, reject and override gives a handler 403 straight away;
@@ -243,11 +262,11 @@ the domain then checks the exact authority for the amount (422 with the spec mes
 
 - `ClaimsModule.Domain.Tests` (26): authority thresholds, auto-approval, pending without a balance change, self-approval, Supervisor vs Manager limits, reject and resubmit, retract by the submitter only, policy required before reserves, negative balances only for subrogation, adjust and reverse, the claim cap with override, and the state machine (invalid transitions with the allowed list, open conditions, acknowledged warnings, withdrawal reason, pending payment, closure CC-01 to CC-04, reopen to open, last-claimant protection).
 - `ClaimsModule.Persistence.Tests` (6): gap-free parallel claim numbers, rollback, soft delete, tenant isolation, append-only audit (EF and SQL trigger), computed idempotency key.
-- `ClaimsModule.Api.Tests` (9): 401 without a token; FNOL in one call with its audit trail; 422 body in the spec format; invalid transition lists the allowed statuses; an expired-policy warning blocks opening until acknowledged; supervisor approval, 403 for a handler, 422 for self-approval, reserve totals; the GL job run twice writes one audit row; `Idempotency-Key` replay, and reuse with a different body; reference data and policy search.
+- `ClaimsModule.Api.Tests` (19): file-name sanitising; document upload, de-duplicated names, listing with a working one-hour link that rejects a tampered token, `DOCUMENT_UPLOADED` audit; refused file types; the SLA job flags a stale claim once across two runs and leaves its status alone; `PUT` reserve as an adjustment with authority; 401 without a token; FNOL in one call with its audit trail; 422 body in the spec format; invalid transition lists the allowed statuses; an expired-policy warning blocks opening until acknowledged; supervisor approval, 403 for a handler, 422 for self-approval, reserve totals; the GL job run twice writes one audit row; `Idempotency-Key` replay, and reuse with a different body; reference data and policy search.
 - Manual check with Hangfire running: an FNOL with a $4,000 initial reserve was auto-approved and posted by a real Hangfire job within seconds.
 
 ## 11. Next steps (planned)
 
-- `IStorageService` (Azure Blob and local file system), document upload and SAS download.
-- `SlaMonitoringJob`.
-- Angular front end, CI/CD, Azure deployment.
+- Angular front end.
+- CI/CD (GitHub Actions) and Azure deployment: App Service, Static Web App, Azure SQL, Blob Storage, Key Vault.
+- Possible additions: a sweep job for GL postings left `Pending` after a crash (decision 30).

@@ -1,5 +1,6 @@
 using ClaimsModule.Application.Common.Abstractions;
 using ClaimsModule.Infrastructure.BackgroundJobs;
+using ClaimsModule.Infrastructure.Storage;
 using Hangfire;
 using Hangfire.SqlServer;
 using Microsoft.Extensions.Configuration;
@@ -7,7 +8,7 @@ using Microsoft.Extensions.DependencyInjection;
 
 namespace ClaimsModule.Infrastructure;
 
-/// <summary>External services: Hangfire jobs now; blob storage (IStorageService) comes next.</summary>
+/// <summary>External services: document storage and Hangfire jobs.</summary>
 public static class DependencyInjection
 {
     public const string BackgroundJobsEnabledKey = "BackgroundJobs:Enabled";
@@ -15,6 +16,7 @@ public static class DependencyInjection
     public static IServiceCollection AddInfrastructure(this IServiceCollection services, IConfiguration configuration)
     {
         services.AddSingleton(TimeProvider.System);
+        AddStorage(services, configuration);
 
         if (!configuration.GetValue(BackgroundJobsEnabledKey, true))
         {
@@ -39,7 +41,41 @@ public static class DependencyInjection
         services.AddHangfireServer(options => options.WorkerCount = 2);
 
         services.AddScoped<PostGlReserveChangeJob>();
+        services.AddScoped<SlaMonitoringJob>();
         services.AddScoped<IGlPostingScheduler, HangfireGlPostingScheduler>();
         return services;
+    }
+
+    /// <summary>Registers the recurring jobs (spec 12: both are registered at application start).</summary>
+    public static void RegisterRecurringJobs(IServiceProvider services, IConfiguration configuration)
+    {
+        if (!configuration.GetValue(BackgroundJobsEnabledKey, true))
+        {
+            return;
+        }
+
+        services.GetRequiredService<IRecurringJobManager>().AddOrUpdate<SlaMonitoringJob>(
+            SlaMonitoringJob.RecurringJobId,
+            job => job.ExecuteAsync(CancellationToken.None),
+            SlaMonitoringJob.Schedule,
+            new RecurringJobOptions { TimeZone = TimeZoneInfo.Utc });
+    }
+
+    private static void AddStorage(IServiceCollection services, IConfiguration configuration)
+    {
+        var section = configuration.GetSection(StorageOptions.Section);
+        services.Configure<StorageOptions>(section);
+        var provider = section.GetValue(nameof(StorageOptions.Provider), StorageProvider.LocalFileSystem);
+
+        if (provider == StorageProvider.AzureBlob)
+        {
+            services.AddSingleton<IStorageService, AzureBlobStorageService>();
+        }
+        else
+        {
+            services.AddDataProtection();
+            services.AddSingleton<LocalFileSystemStorageService>();
+            services.AddSingleton<IStorageService>(sp => sp.GetRequiredService<LocalFileSystemStorageService>());
+        }
     }
 }

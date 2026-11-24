@@ -1,0 +1,38 @@
+# Local infrastructure for the Claims Module: SQL Server 2022 and Azurite (Azure Blob emulator).
+#   docker compose up -d
+# Then point the API at them (see README.md, "Running with Docker"):
+#   ConnectionStrings__ClaimsDb = Server=localhost,14333;Database=ClaimsModule;User Id=sa;Password=Claims_Dev_Pass123!;TrustServerCertificate=True
+#   Storage__Provider = AzureBlob
+#   Storage__AzureBlob__ConnectionString = UseDevelopmentStorage=true
+# The password below is for local development only.
+
+services:
+  sqlserver:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    container_name: claims-sqlserver
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_SA_PASSWORD: "Claims_Dev_Pass123!"
+      MSSQL_PID: "Developer"
+    ports:
+      - "14333:1433"
+    volumes:
+      - claims-sql-data:/var/opt/mssql
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P \"$${MSSQL_SA_PASSWORD}\" -C -Q 'SELECT 1' || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  azurite:
+    image: mcr.microsoft.com/azure-storage/azurite:latest
+    container_name: claims-azurite
+    command: azurite-blob --blobHost 0.0.0.0 --blobPort 10000 --loose
+    ports:
+      - "10000:10000"
+    volumes:
+      - claims-azurite-data:/data
+
+volumes:
+  claims-sql-data:
+  claims-azurite-data:

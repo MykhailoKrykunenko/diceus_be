@@ -98,7 +98,7 @@ public sealed class CreateClaimValidator : AbstractValidator<CreateClaimCommand>
         When(c => c.InitialReserve is not null, () =>
         {
             RuleFor(c => c.PolicyId)
-                .NotNull().WithName("PolicyId")
+                .NotNull().OverridePropertyName("PolicyId")
                 .WithMessage(ClaimRules.NoPolicyForReserves)
                 .WithErrorCode(ClaimRules.NoPolicyLinked);
 
@@ -106,7 +106,7 @@ public sealed class CreateClaimValidator : AbstractValidator<CreateClaimCommand>
 
             RuleFor(c => c.InitialReserve!.Amount)
                 .Must((c, amount) => amount > 0 || (c.InitialReserve!.Component == ReserveComponentType.SubrogationRecoverable && amount != 0))
-                .WithName("ReserveAmount")
+                .OverridePropertyName("ReserveAmount")
                 .WithMessage(ClaimRules.ReserveAmountMustBePositive);
 
             RuleFor(c => c.InitialReserve!.ChangeReason).MaximumLength(500);
@@ -123,7 +123,7 @@ public sealed class PartyInputValidator : AbstractValidator<PartyInput>
         RuleFor(p => p)
             .Must(p => !string.IsNullOrWhiteSpace(p.FirstName) || !string.IsNullOrWhiteSpace(p.LastName))
             .When(p => p.PartyType == PartyType.Person)
-            .WithName("LastName").WithMessage("A person party needs a first or last name.");
+            .OverridePropertyName("LastName").WithMessage("A person party needs a first or last name.");
         RuleFor(p => p.CompanyName)
             .NotEmpty().When(p => p.PartyType == PartyType.Company)
             .WithMessage("A company party needs a company name.");

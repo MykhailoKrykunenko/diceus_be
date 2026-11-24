@@ -43,6 +43,7 @@ public static class DependencyInjection
         services.AddScoped<IUserRepository, UserRepository>();
         services.AddScoped<IReservePostingStore, ReservePostingStore>();
         services.AddScoped<IIdempotencyStore, IdempotencyStore>();
+        services.AddScoped<ISlaMonitoringStore, SlaMonitoringStore>();
 
         return services;
     }

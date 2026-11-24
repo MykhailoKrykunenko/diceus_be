@@ -15,6 +15,8 @@ public sealed record ClaimPartyAdded(Claim Claim, ClaimParty Party, DateTimeOffs
 
 public sealed record ClaimPartyRemoved(Claim Claim, ClaimParty Party, DateTimeOffset OccurredAt) : IDomainEvent;
 
+public sealed record ClaimDocumentUploaded(Claim Claim, ClaimDocument Document, DateTimeOffset OccurredAt) : IDomainEvent;
+
 public sealed record ValidationIssueRaised(Claim Claim, ClaimValidationIssue Issue, DateTimeOffset OccurredAt) : IDomainEvent;
 
 public sealed record ValidationIssueAcknowledged(Claim Claim, ClaimValidationIssue Issue, DateTimeOffset OccurredAt) : IDomainEvent;

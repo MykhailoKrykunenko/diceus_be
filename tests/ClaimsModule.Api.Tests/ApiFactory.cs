@@ -31,7 +31,12 @@ public sealed class ApiFactory : WebApplicationFactory<Program>, IAsyncLifetime
         builder.UseSetting("ConnectionStrings:ClaimsDb", _connectionString);
         builder.UseSetting("BackgroundJobs:Enabled", "false");
         builder.UseSetting("Jwt:SigningKey", "integration-test-signing-key-0123456789abcdef");
+        builder.UseSetting("Storage:Provider", "LocalFileSystem");
+        builder.UseSetting("Storage:LocalFileSystem:RootPath", StorageRoot);
+        builder.UseSetting("Storage:LocalFileSystem:PublicBaseUrl", "http://localhost");
     }
+
+    public string StorageRoot { get; } = Path.Combine(Path.GetTempPath(), "claims-api-tests", Guid.NewGuid().ToString("N"));
 
     public async Task InitializeAsync()
     {
@@ -47,6 +52,11 @@ public sealed class ApiFactory : WebApplicationFactory<Program>, IAsyncLifetime
         }
 
         await base.DisposeAsync();
+
+        if (Directory.Exists(StorageRoot))
+        {
+            Directory.Delete(StorageRoot, recursive: true);
+        }
     }
 
     /// <summary>HTTP client signed in as one of the seeded users (mock JWT from /api/auth/token).</summary>

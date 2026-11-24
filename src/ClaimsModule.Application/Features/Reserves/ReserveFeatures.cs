@@ -36,16 +36,16 @@ public sealed class SubmitReserveValidator : AbstractValidator<SubmitReserveComm
         RuleFor(c => c.Amount)
             .Must((c, amount) => amount > 0 || (c.Component == ReserveComponentType.SubrogationRecoverable && amount is not null && amount != 0))
             .When(c => c.TransactionType == ReserveTransactionType.Add)
-            .WithName("ReserveAmount").WithMessage(ClaimRules.ReserveAmountMustBePositive);
+            .OverridePropertyName("ReserveAmount").WithMessage(ClaimRules.ReserveAmountMustBePositive);
 
         RuleFor(c => c.Amount)
             .Must(amount => amount is not null && amount != 0)
             .When(c => c.TransactionType == ReserveTransactionType.Adjust)
-            .WithName("ReserveAmount").WithMessage("Adjustment amount must not be zero.");
+            .OverridePropertyName("ReserveAmount").WithMessage("Adjustment amount must not be zero.");
 
         RuleFor(c => c.Amount)
             .Must(amount => amount is null || Math.Abs(amount.Value) < 1_000_000_000_000m)
-            .WithName("ReserveAmount").WithMessage("Reserve amount is out of range.");
+            .OverridePropertyName("ReserveAmount").WithMessage("Reserve amount is out of range.");
     }
 }
 
@@ -57,6 +57,38 @@ internal sealed class SubmitReserveHandler(IClaimRepository claims, IUnitOfWork 
         var claim = await claims.LoadAsync(command.ClaimId, ct);
         var submission = claim.SubmitReserve(
             command.Component, command.TransactionType, command.Amount, command.ChangeReason, user.RequireUserId(), clock.GetUtcNow());
+
+        await unitOfWork.SaveChangesAsync(ct);
+        return new ReserveSubmissionDto(mapper.Map<ReserveTransactionDto>(submission.Transaction), submission.Warnings);
+    }
+}
+
+// ---------------------------------------------------------------- PUT /api/claims/{id}/reserves/{reserveId}
+
+/// <summary>
+/// Assessment 3.3.3: change a component's amount. Takes the new target amount and records an Adjust
+/// transaction for the difference, re-checking authority on that difference.
+/// </summary>
+public sealed record UpdateReserveAmountCommand(Guid ClaimId, Guid ReserveComponentId, decimal NewAmount, string ChangeReason)
+    : IRequest<ReserveSubmissionDto>;
+
+public sealed class UpdateReserveAmountValidator : AbstractValidator<UpdateReserveAmountCommand>
+{
+    public UpdateReserveAmountValidator()
+    {
+        RuleFor(c => c.ChangeReason).NotEmpty().WithMessage("A change reason is required.").MaximumLength(500);
+        RuleFor(c => c.NewAmount).Must(a => Math.Abs(a) < 1_000_000_000_000m).OverridePropertyName("ReserveAmount").WithMessage("Reserve amount is out of range.");
+    }
+}
+
+internal sealed class UpdateReserveAmountHandler(IClaimRepository claims, IUnitOfWork unitOfWork, ICurrentUser user, TimeProvider clock, IMapper mapper)
+    : IRequestHandler<UpdateReserveAmountCommand, ReserveSubmissionDto>
+{
+    public async Task<ReserveSubmissionDto> Handle(UpdateReserveAmountCommand command, CancellationToken ct)
+    {
+        var claim = await claims.LoadAsync(command.ClaimId, ct);
+        var submission = claim.SetReserveAmount(command.ReserveComponentId, command.NewAmount, command.ChangeReason,
+            user.RequireUserId(), clock.GetUtcNow());
 
         await unitOfWork.SaveChangesAsync(ct);
         return new ReserveSubmissionDto(mapper.Map<ReserveTransactionDto>(submission.Transaction), submission.Warnings);

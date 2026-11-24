@@ -16,6 +16,7 @@ internal sealed class AuditTrailHandlers(IAuditLogService audit) :
     INotificationHandler<ClaimPolicyLinked>,
     INotificationHandler<ClaimPartyAdded>,
     INotificationHandler<ClaimPartyRemoved>,
+    INotificationHandler<ClaimDocumentUploaded>,
     INotificationHandler<ValidationIssueRaised>,
     INotificationHandler<ValidationIssueAcknowledged>,
     INotificationHandler<ReserveLimitOverrideSet>,
@@ -89,6 +90,15 @@ internal sealed class AuditTrailHandlers(IAuditLogService audit) :
         audit.Record(e.Claim.Id, AuditEventTypes.PartyRemoved, $"{p.PartyRole} {p.DisplayName} removed from the claim.",
             oldValue: new { IsActive = true }, newValue: new { IsActive = false },
             relatedEntityId: p.Id, relatedEntityType: nameof(ClaimParty));
+        return Task.CompletedTask;
+    }
+
+    public Task Handle(ClaimDocumentUploaded e, CancellationToken ct)
+    {
+        var d = e.Document;
+        audit.Record(e.Claim.Id, AuditEventTypes.DocumentUploaded, $"Document {d.DocumentName} ({d.DocumentType}) uploaded.",
+            newValue: new { d.DocumentName, DocumentType = d.DocumentType.ToString(), d.ContentType, d.FileSizeBytes, d.BlobPath },
+            relatedEntityId: d.Id, relatedEntityType: nameof(ClaimDocument));
         return Task.CompletedTask;
     }
 

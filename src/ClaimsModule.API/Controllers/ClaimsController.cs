@@ -1,5 +1,6 @@
 using ClaimsModule.Application.Common.Models;
 using ClaimsModule.Application.Features.Claims;
+using ClaimsModule.Application.Features.Documents;
 using ClaimsModule.Application.Features.Reserves;
 using ClaimsModule.Domain.Enums;
 using MediatR;
@@ -95,6 +96,28 @@ public sealed class ClaimsController(ISender mediator) : ControllerBase
         return NoContent();
     }
 
+    // ------------------------------------------------------------------ documents (spec 10.1, 13)
+
+    /// <summary>Upload a supporting document (multipart). PDF, JPEG, PNG, DOCX, XLSX, TXT or CSV, up to 50 MB.</summary>
+    [HttpPost("{id:guid}/documents")]
+    [Consumes("multipart/form-data")]
+    [RequestSizeLimit(DocumentRules.MaxFileSizeBytes + 1024 * 1024)]
+    [RequestFormLimits(MultipartBodyLengthLimit = DocumentRules.MaxFileSizeBytes + 1024 * 1024)]
+    [ProducesResponseType<ClaimDocumentDto>(StatusCodes.Status201Created)]
+    [ProducesResponseType<ValidationProblemDetails>(StatusCodes.Status422UnprocessableEntity)]
+    public async Task<ActionResult<ClaimDocumentDto>> UploadDocument(Guid id, [FromForm] UploadDocumentForm form, CancellationToken ct)
+    {
+        await using var content = form.File.OpenReadStream();
+        var document = await mediator.Send(new UploadClaimDocumentCommand(
+            id, form.File.FileName, form.File.ContentType, form.File.Length, content, form.DocumentType, form.Notes), ct);
+        return StatusCode(StatusCodes.Status201Created, document);
+    }
+
+    /// <summary>Documents with a read-only download link valid for one hour.</summary>
+    [HttpGet("{id:guid}/documents")]
+    public Task<IReadOnlyList<ClaimDocumentDto>> Documents(Guid id, CancellationToken ct) =>
+        mediator.Send(new ListClaimDocumentsQuery(id), ct);
+
     // ------------------------------------------------------------------ reserves (spec 10.2)
 
     /// <summary>Open or change a reserve component. 201 with the transaction and its approval status.</summary>
@@ -105,6 +128,16 @@ public sealed class ClaimsController(ISender mediator) : ControllerBase
     {
         var result = await mediator.Send(
             new SubmitReserveCommand(id, request.Component, request.Amount, request.ChangeReason, request.TransactionType), ct);
+        return StatusCode(StatusCodes.Status201Created, result);
+    }
+
+    /// <summary>Set a component to a new amount (assessment 3.3.3). Recorded as an Adjust for the difference.</summary>
+    [HttpPut("{id:guid}/reserves/{reserveId:guid}")]
+    [ProducesResponseType<ReserveSubmissionDto>(StatusCodes.Status201Created)]
+    [ProducesResponseType<ValidationProblemDetails>(StatusCodes.Status422UnprocessableEntity)]
+    public async Task<ActionResult<ReserveSubmissionDto>> UpdateReserve(Guid id, Guid reserveId, UpdateReserveRequest request, CancellationToken ct)
+    {
+        var result = await mediator.Send(new UpdateReserveAmountCommand(id, reserveId, request.NewAmount, request.ChangeReason), ct);
         return StatusCode(StatusCodes.Status201Created, result);
     }
 
@@ -148,3 +181,12 @@ public sealed record SubmitReserveRequest(
     ReserveTransactionType TransactionType = ReserveTransactionType.Add);
 
 public sealed record RejectReserveRequest(string RejectionReason);
+
+public sealed record UpdateReserveRequest(decimal NewAmount, string ChangeReason);
+
+public sealed class UploadDocumentForm
+{
+    public IFormFile File { get; init; } = null!;
+    public DocumentType DocumentType { get; init; } = DocumentType.Other;
+    public string? Notes { get; init; }
+}
