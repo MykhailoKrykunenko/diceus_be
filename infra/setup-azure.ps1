@@ -27,7 +27,10 @@ param(
     [Parameter(Mandatory)] [string] $ResourceGroup,
     [Parameter(Mandatory)] [ValidatePattern('^[a-z][a-z0-9-]{2,15}$')] [string] $NamePrefix,
     [Parameter(Mandatory)] [ValidatePattern('^[^/]+/[^/]+$')] [string] $GitHubRepo,
-    [string] $Location = 'westeurope',
+    # West Europe often refuses new subscriptions; Sweden Central, North Europe and Poland Central usually accept them.
+    [string] $Location = 'swedencentral',
+    # Static Web Apps exist only in westeurope, centralus, eastus2, westus2, eastasia. The site itself is served globally.
+    [ValidateSet('westeurope', 'centralus', 'eastus2', 'westus2', 'eastasia')] [string] $StaticWebAppLocation = 'eastus2',
     [string] $SqlAdminPassword,
     [string] $SqlAppPassword,
     [string] $JwtSigningKey,
@@ -57,13 +60,18 @@ if (-not $JwtSigningKey) { $JwtSigningKey = New-Secret 48 }
 
 Write-Host "==> Subscription and resource group"
 Invoke-Az account set --subscription $SubscriptionId | Out-Null
-Invoke-Az group create --name $ResourceGroup --location $Location --output none
+if ((Invoke-Az group exists --name $ResourceGroup) -eq 'true') {
+    Write-Host "Resource group $ResourceGroup already exists; resources go to $Location."
+}
+else {
+    Invoke-Az group create --name $ResourceGroup --location $Location --output none
+}
 
 Write-Host "==> Deploying infra/main.bicep (takes a few minutes)"
 $deployment = Invoke-Az deployment group create `
     --resource-group $ResourceGroup `
     --template-file (Join-Path $PSScriptRoot 'main.bicep') `
-    --parameters namePrefix=$NamePrefix location=$Location `
+    --parameters namePrefix=$NamePrefix location=$Location staticWebAppLocation=$StaticWebAppLocation `
         sqlAdminPassword=$SqlAdminPassword sqlAppPassword=$SqlAppPassword `
         jwtSigningKey=$JwtSigningKey autoMapperLicenseKey=$AutoMapperLicenseKey `
     --query properties.outputs --output json | ConvertFrom-Json

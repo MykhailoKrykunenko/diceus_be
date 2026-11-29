@@ -17,7 +17,7 @@ param location string = resourceGroup().location
 
 @description('Static Web Apps are offered in a few regions only.')
 @allowed(['westeurope', 'centralus', 'eastus2', 'westus2', 'eastasia'])
-param staticWebAppLocation string = 'westeurope'
+param staticWebAppLocation string = 'eastus2'
 
 @description('B1 is the cheapest tier with Always On, which Hangfire needs for the recurring SLA job.')
 param appServiceSku string = 'B1'

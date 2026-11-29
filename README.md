@@ -147,4 +147,8 @@ credentials for `main` and the `production` environment (Contributor on the reso
 repository variables and secrets (or prints them if `gh` is missing). Then push to `main`, or run
 "Deploy backend to Azure" by hand.
 
+Resources go to `-Location` (default `swedencentral`; West Europe often refuses new subscriptions with
+"region is currently not accepting new customers"). The Static Web App takes `-StaticWebAppLocation`
+(default `eastus2`), since it exists only in a few regions.
+
 Running cost is about 13 USD (App Service B1) plus 5 USD (SQL Basic) per month; the rest is free tier.
