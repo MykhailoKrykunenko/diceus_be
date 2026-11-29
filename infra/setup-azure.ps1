@@ -157,8 +157,18 @@ $secrets = [ordered]@{
 Write-Host "==> GitHub repository settings"
 $gh = Get-Command gh -ErrorAction SilentlyContinue
 if ($gh) {
-    foreach ($item in $variables.GetEnumerator()) { gh variable set $item.Key --repo $GitHubRepo --body $item.Value }
-    foreach ($item in $secrets.GetEnumerator()) { gh secret set $item.Key --repo $GitHubRepo --body $item.Value }
+    $failed = @()
+    foreach ($item in $variables.GetEnumerator()) {
+        gh variable set $item.Key --repo $GitHubRepo --body $item.Value
+        if ($LASTEXITCODE -ne 0) { $failed += $item.Key }
+    }
+    foreach ($item in $secrets.GetEnumerator()) {
+        gh secret set $item.Key --repo $GitHubRepo --body $item.Value
+        if ($LASTEXITCODE -ne 0) { $failed += $item.Key }
+    }
+    if ($failed.Count -gt 0) {
+        throw "Could not set $($failed -join ', ') on $GitHubRepo. Check that the repository exists and that 'gh auth status' shows an account with admin rights on it, then run this script again with the same -GitHubRepo."
+    }
     Write-Host "Variables and secrets set on $GitHubRepo."
 }
 else {
