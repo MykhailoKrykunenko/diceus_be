@@ -1,8 +1,9 @@
 # Claims Module: Architecture
 
-> Status: the backend is complete: database, domain model, CQRS handlers, API, documents,
-> GL posting and SLA jobs. The Angular front end, CI/CD and Azure deployment come next.
-> Sections marked *(planned)* describe intent, not yet code.
+> Status: complete and deployed. Backend (database, domain model, CQRS handlers, API, documents,
+> GL posting and SLA jobs), Angular front end ([diceus_fe](https://github.com/MykhailoKrykunenko/diceus_fe)),
+> CI/CD with GitHub Actions and Azure deployment. Live: [API / Swagger](https://diceus-claims-api-akwsgk.azurewebsites.net/swagger),
+> [front end](https://polite-field-0fe47b40f.4.azurestaticapps.net). How AI was used: [AI-WORKFLOW.md](AI-WORKFLOW.md).
 
 ## 1. Solution structure
 
@@ -272,7 +273,7 @@ the domain then checks the exact authority for the amount (422 with the spec mes
 ```
 Browser ──> Static Web App (Angular, Free)
    │
-   └──HTTPS + Bearer JWT──> App Service (Linux, .NET 9, B1, Always On)
+   └──HTTPS + Bearer JWT──> App Service (Linux, .NET 9, F1 Free; B1 + Always On optional)
                                ├─ API + Swagger + Hangfire server (GL posting, SLA monitoring)
                                ├─ managed identity ──> Key Vault (connection string, JWT key, licence)
                                ├─ managed identity ──> Blob Storage "claim-documents" (private)
@@ -286,7 +287,29 @@ Browser ──user delegation SAS (1 h, read-only)──> Blob Storage
 - **Pipeline:** CI runs every test against SQL Server 2022 in a container and fails on vulnerable packages or on a model change without a migration. Deployment runs only after CI passes on `main`: EF Core migration bundle, app user script, App Service deployment, then a smoke test of `/health` (which includes a database check), Swagger and an anonymous API call. The runner's IP is allowed through the SQL firewall only for the migration steps.
 - **Checked locally:** the Bicep template compiles; both workflows pass actionlint (with shellcheck); the full test suite passes against SQL Server 2022 in Docker; the migration bundle and `app-user.sql` applied twice to a fresh database, and the API running as `claims_app` passed `/health`, created a claim, posted a GL job through Hangfire (which created its tables in its own schema), while `UPDATE ClaimAuditLog` and `CREATE TABLE dbo.*` were refused for that user.
 
-## 12. Next steps (planned)
+## 12. Front end
 
-- Angular front end and its deployment to the Static Web App.
-- Possible additions: a sweep job for GL postings left `Pending` after a crash (decision 30); Application Insights.
+Separate repository [diceus_fe](https://github.com/MykhailoKrykunenko/diceus_fe), deployed to the Static Web App.
+
+| Concern | Choice and reason |
+|---|---|
+| Framework | Angular 22, standalone components, signals, zoneless change detection, `OnPush` everywhere. |
+| UI | Angular Material 3 with a custom palette (navy primary, amber tertiary); status chip colours follow spec 11.1. |
+| State | Services + signals, no NgRx: each screen has a small store (`claims-list.store.ts`, `claim-detail.store.ts`). The state is per screen and short-lived, so a global store would add ceremony without benefit. |
+| API access | Only through the typed layer in `core/api` (`ApiClient`, `ClaimsApi`, `ReferenceApi`); models mirror the backend DTOs and enums. `ApiClient` turns errors into `ApiError` (with the 422 field errors) and shows a snackbar with a severity level. |
+| Auth (mock) | `AuthService` gets a JWT from `POST /api/auth/token` for the chosen seeded user; `authInterceptor` adds `Bearer` to every API call and retries once on 401. The role switcher is in the toolbar. Approve / Reject are rendered only for Supervisor and Manager; the server re-checks. |
+| Routing | Lazy route sets `claims-list`, `fnol-intake`, `claim-detail` (spec 11.4). The selected detail tab is kept in `?tab=` so links and Back restore it. |
+| Forms | Reactive Forms. FNOL is a 3-step stepper; each step is validated before Next, which is disabled with the first error as a tooltip. Server 422 errors are mapped back onto the fields. The authority indicator reuses the same thresholds as the backend (`shared/domain/reserve-authority.ts`). |
+| i18n | Transloco; every UI text, including enum labels, is in `public/i18n/en.json`. |
+| Runtime config | `config.json` (`apiBaseUrl`) is read before bootstrap, so one build runs against any API; the pipeline writes it. |
+| Structure | `core/` (singletons), `shared/` (domain helpers, form parts, UI), `features/` (lazy screens). Each component has its own folder with `.ts` / `.html` / `.scss`; folders export through `index.ts`, imports use `@core/*` and `@shared/*`, and ESLint `no-restricted-imports` forbids deep imports. |
+| Quality gates | ESLint (angular-eslint + template accessibility), Stylelint, Prettier, Vitest; Husky + lint-staged on pre-commit; `npm run check` runs all of them in CI before the build. |
+
+Deliberate deviation: spec 11.3 says Download opens the SAS link in a new tab. The client downloads the file through
+the fresh one-hour link and saves it in place, falling back to opening the link if the storage refuses a cross-origin
+request. Bytes still never pass through the API.
+
+## 13. Next steps
+
+- A sweep job for GL postings left `Pending` after a crash (decision 30); Application Insights.
+- B1 with Always On (`-AppServiceSku B1`) for a production-like environment, so the SLA job runs while nobody uses the app.

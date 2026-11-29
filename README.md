@@ -2,10 +2,33 @@
 
 A vertical slice of an insurance claims system: First Notice of Loss intake, the claim status workflow,
 reserves with authority-based approval, simulated General Ledger posting, supporting documents and an
-append-only audit log. Backend in .NET 9 (Clean Architecture, CQRS with MediatR, EF Core, Hangfire);
-CI/CD with GitHub Actions to Azure; the Angular front end is in progress.
+append-only audit log. Backend in .NET 9 (Clean Architecture, CQRS with MediatR, EF Core, Hangfire),
+Angular 22 front end, CI/CD with GitHub Actions to Azure.
 
-Design and the reasoning behind it: [ARCHITECTURE.md](ARCHITECTURE.md).
+| | |
+|---|---|
+| API (Swagger) | https://diceus-claims-api-akwsgk.azurewebsites.net/swagger |
+| Front end | https://polite-field-0fe47b40f.4.azurestaticapps.net |
+| Back-end repository | https://github.com/MykhailoKrykunenko/diceus_be (this one) |
+| Front-end repository | https://github.com/MykhailoKrykunenko/diceus_fe |
+| Design and the reasoning behind it | [ARCHITECTURE.md](ARCHITECTURE.md) |
+| How AI was used | [AI-WORKFLOW.md](AI-WORKFLOW.md) |
+
+> The API runs on the Azure App Service **Free (F1)** tier, which sleeps after about 20 idle minutes.
+> The first request after that takes 10–20 seconds; open Swagger or `/health` once before a demo.
+
+## Test accounts
+
+Sign-in is mocked: there are no passwords. In the front end pick a user from the menu in the top-right
+corner; in Swagger call `POST /api/auth/token` with the user name and paste `accessToken` into **Authorize**.
+
+| User | Role | What to try |
+|---|---|---|
+| `alice.handler`, `ben.handler` | Handler | Log a claim (FNOL), add parties, reserves up to $10,000 (auto-approved), documents |
+| `carol.supervisor` | Supervisor | Approve or reject reserves up to $100,000, reopen closed claims |
+| `david.manager` | Manager | Approve reserves above $100,000, set the $10,000,000 claim limit override |
+
+Nobody can approve their own reserve transaction, so submit as one user and approve as another.
 
 ## Prerequisites
 
@@ -29,17 +52,14 @@ Swagger opens at http://localhost:5050/swagger. The Hangfire dashboard is at htt
 
 ### Signing in (mock authentication)
 
-1. `GET /api/auth/users` lists the seeded users.
+1. `GET /api/auth/users` lists the seeded users (see [Test accounts](#test-accounts)).
 2. `POST /api/auth/token` with `{ "userName": "alice.handler" }` returns a JWT.
 3. In Swagger, click **Authorize** and paste the `accessToken`.
 
-| User | Role | Can approve |
-|---|---|---|
-| `alice.handler`, `ben.handler` | Handler | nothing (reserves up to $10,000 are auto-approved) |
-| `carol.supervisor` | Supervisor | up to $100,000 |
-| `david.manager` | Manager | up to $10,000,000, plus the claim limit override |
+### Front end
 
-Nobody can approve their own reserve transaction.
+The Angular client lives in [diceus_fe](https://github.com/MykhailoKrykunenko/diceus_fe). With the API running on
+port 5050: `npm install`, then `npm start` and open http://localhost:4200 (`/api` is proxied to :5050).
 
 ## Run with Docker (SQL Server + Azurite)
 
@@ -107,6 +127,7 @@ Integration tests create a throw-away database on LocalDB (set `CLAIMS_TEST_SQLS
 - **SLA monitoring**: a Hangfire job every 15 minutes flags claims not updated for 48 hours.
 - **Audit log**: every significant action, append-only, with correlation ids.
 - **API conventions**: mock JWT auth, 422 error body per spec, `Idempotency-Key` support, Swagger.
+- **Front end** ([diceus_fe](https://github.com/MykhailoKrykunenko/diceus_fe)): claims dashboard with filters and paging, 3-step FNOL form with a live authority indicator, claim detail with status transitions and Overview / Parties / Reserves / Documents / Audit Log tabs, role switcher.
 
 ## CI/CD and Azure deployment
 
@@ -127,7 +148,7 @@ Azure sign-in uses OpenID Connect (federated credentials), so no Azure password 
 | Azure SQL Database | Basic | Data and Hangfire state |
 | Storage account | Standard LRS | `claim-documents` container, private, Entra ID only (no account keys) |
 | Key Vault | Standard, RBAC | Connection string, JWT key, AutoMapper licence, read by the API through Key Vault references |
-| Static Web App | Free | Front end (next step) |
+| Static Web App | Free | Angular front end, deployed by the workflow in `diceus_fe` |
 
 The API's managed identity has *Key Vault Secrets User* on the vault and *Storage Blob Data Contributor* on the
 storage account; document links are user delegation SAS. The API connects to SQL as `claims_app`
