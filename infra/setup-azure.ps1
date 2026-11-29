@@ -40,17 +40,18 @@ param(
 $ErrorActionPreference = 'Stop'
 
 function New-Secret([int] $length) {
-    # Letters, digits and a few symbols that are safe in connection strings and SQL literals (no quotes, ; or =).
-    $chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789!#%*+-_'.ToCharArray()
+    # Letters, digits, '-' and '_' only: safe in connection strings, SQL literals and the Windows command line.
+    $chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789-_'.ToCharArray()
     $bytes = New-Object byte[] $length
     [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
     $body = -join ($bytes | ForEach-Object { $chars[$_ % $chars.Length] })
-    return "Aa1!$body" # guarantees SQL Server complexity rules
+    return "Aa1-$body" # upper, lower and digit: meets SQL Server complexity rules
 }
 
 function Invoke-Az {
     $output = & az @args
-    if ($LASTEXITCODE -ne 0) { throw "az $($args -join ' ') failed" }
+    # Only the command name goes into the error: the arguments may hold secrets.
+    if ($LASTEXITCODE -ne 0) { throw "az $($args[0]) $($args[1]) failed with exit code $LASTEXITCODE (see the az output above)" }
     return $output
 }
 
@@ -68,13 +69,33 @@ else {
 }
 
 Write-Host "==> Deploying infra/main.bicep (takes a few minutes)"
-$deployment = Invoke-Az deployment group create `
-    --resource-group $ResourceGroup `
-    --template-file (Join-Path $PSScriptRoot 'main.bicep') `
-    --parameters namePrefix=$NamePrefix location=$Location staticWebAppLocation=$StaticWebAppLocation `
-        sqlAdminPassword=$SqlAdminPassword sqlAppPassword=$SqlAppPassword `
-        jwtSigningKey=$JwtSigningKey autoMapperLicenseKey=$AutoMapperLicenseKey `
-    --query properties.outputs --output json | ConvertFrom-Json
+# Parameters go through a temporary file, never the command line: az.cmd passes arguments through cmd.exe,
+# which mangles characters such as % and !, and command lines end up in error messages and process lists.
+$parametersFile = Join-Path ([System.IO.Path]::GetTempPath()) "claims-deploy-$([guid]::NewGuid().ToString('N')).json"
+$parameters = @{
+    namePrefix           = @{ value = $NamePrefix }
+    location             = @{ value = $Location }
+    staticWebAppLocation = @{ value = $StaticWebAppLocation }
+    sqlAdminPassword     = @{ value = $SqlAdminPassword }
+    sqlAppPassword       = @{ value = $SqlAppPassword }
+    jwtSigningKey        = @{ value = $JwtSigningKey }
+    autoMapperLicenseKey = @{ value = $AutoMapperLicenseKey }
+}
+[System.IO.File]::WriteAllText($parametersFile, (@{
+    '$schema'      = 'https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#'
+    contentVersion = '1.0.0.0'
+    parameters     = $parameters
+} | ConvertTo-Json -Depth 5))
+try {
+    $deployment = Invoke-Az deployment group create `
+        --resource-group $ResourceGroup `
+        --template-file (Join-Path $PSScriptRoot 'main.bicep') `
+        --parameters "@$parametersFile" `
+        --query properties.outputs --output json | ConvertFrom-Json
+}
+finally {
+    Remove-Item $parametersFile -Force -ErrorAction SilentlyContinue
+}
 
 $apiName = $deployment.apiName.value
 $sqlServer = $deployment.sqlServerName.value
