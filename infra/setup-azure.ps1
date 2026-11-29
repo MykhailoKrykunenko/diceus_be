@@ -41,7 +41,10 @@ param(
     [string] $AutoMapperLicenseKey = '',
     # Print the GitHub variables and secrets instead of setting them with gh (e.g. when the signed-in account is a
     # collaborator: on a personal repository only the owner can manage Actions secrets).
-    [switch] $PrintGitHubSettings
+    [switch] $PrintGitHubSettings,
+    # Numeric GitHub ids for the immutable OIDC subject format; read with gh when omitted.
+    [string] $GitHubOwnerId,
+    [string] $GitHubRepoId
 )
 
 $ErrorActionPreference = 'Stop'
@@ -118,10 +121,27 @@ if (-not $appId) {
 }
 
 $existing = Invoke-Az ad app federated-credential list --id $appId --query '[].name' --output json | ConvertFrom-Json
+# GitHub sends either the classic subject (repo:owner/name:...) or, for repositories using immutable IDs,
+# repo:owner@<ownerId>/name@<repoId>:... Register both so either one is accepted.
+if ((-not $GitHubOwnerId -or -not $GitHubRepoId) -and (Get-Command gh -ErrorAction SilentlyContinue)) {
+    $ids = gh api "repos/$GitHubRepo" --jq '[.owner.id, .id] | @tsv' 2>$null
+    if ($LASTEXITCODE -eq 0 -and $ids) { $GitHubOwnerId, $GitHubRepoId = ($ids -split "`t") }
+}
+$owner, $repoName = $GitHubRepo.Split('/')
 $credentials = @(
     @{ name = 'main-branch'; subject = "repo:${GitHubRepo}:ref:refs/heads/main" },
     @{ name = 'production-environment'; subject = "repo:${GitHubRepo}:environment:production" }
 )
+if ($GitHubOwnerId -and $GitHubRepoId) {
+    $immutable = "repo:${owner}@${GitHubOwnerId}/${repoName}@${GitHubRepoId}"
+    $credentials += @(
+        @{ name = 'main-branch-ids'; subject = "${immutable}:ref:refs/heads/main" },
+        @{ name = 'production-environment-ids'; subject = "${immutable}:environment:production" }
+    )
+}
+else {
+    Write-Warning "GitHub owner/repository ids unknown; only classic OIDC subjects registered. If azure/login reports 'No matching federated identity record', rerun with -GitHubOwnerId and -GitHubRepoId (shown in the azure/login log)."
+}
 foreach ($credential in $credentials) {
     if ($existing -notcontains $credential.name) {
         $file = New-TemporaryFile
