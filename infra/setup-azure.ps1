@@ -38,7 +38,10 @@ param(
     [string] $SqlAdminPassword,
     [string] $SqlAppPassword,
     [string] $JwtSigningKey,
-    [string] $AutoMapperLicenseKey = ''
+    [string] $AutoMapperLicenseKey = '',
+    # Print the GitHub variables and secrets instead of setting them with gh (e.g. when the signed-in account is a
+    # collaborator: on a personal repository only the owner can manage Actions secrets).
+    [switch] $PrintGitHubSettings
 )
 
 $ErrorActionPreference = 'Stop'
@@ -156,7 +159,7 @@ $secrets = [ordered]@{
 
 Write-Host "==> GitHub repository settings"
 $gh = Get-Command gh -ErrorAction SilentlyContinue
-if ($gh) {
+if ($gh -and -not $PrintGitHubSettings) {
     $failed = @()
     foreach ($item in $variables.GetEnumerator()) {
         gh variable set $item.Key --repo $GitHubRepo --body $item.Value
@@ -172,7 +175,7 @@ if ($gh) {
     Write-Host "Variables and secrets set on $GitHubRepo."
 }
 else {
-    Write-Host "GitHub CLI not found. Add these under Settings > Secrets and variables > Actions:"
+    Write-Host "Add these in https://github.com/$GitHubRepo/settings/secrets/actions (Secrets and Variables tabs):"
     Write-Host "`nVariables:"; $variables.GetEnumerator() | ForEach-Object { Write-Host "  $($_.Key) = $($_.Value)" }
     Write-Host "`nSecrets (shown once, keep them safe):"; $secrets.GetEnumerator() | ForEach-Object { Write-Host "  $($_.Key) = $($_.Value)" }
 }
