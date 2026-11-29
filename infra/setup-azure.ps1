@@ -29,6 +29,8 @@ param(
     [Parameter(Mandatory)] [ValidatePattern('^[^/]+/[^/]+$')] [string] $GitHubRepo,
     # West Europe often refuses new subscriptions; Sweden Central, North Europe and Poland Central usually accept them.
     [string] $Location = 'swedencentral',
+    # Region for App Service only; defaults to -Location. Use it when App Service reports 'No available instances'.
+    [string] $AppServiceLocation,
     # Static Web Apps exist only in westeurope, centralus, eastus2, westus2, eastasia. The site itself is served globally.
     [ValidateSet('westeurope', 'centralus', 'eastus2', 'westus2', 'eastasia')] [string] $StaticWebAppLocation = 'eastus2',
     [string] $SqlAdminPassword,
@@ -75,6 +77,7 @@ $parametersFile = Join-Path ([System.IO.Path]::GetTempPath()) "claims-deploy-$([
 $parameters = @{
     namePrefix           = @{ value = $NamePrefix }
     location             = @{ value = $Location }
+    appServiceLocation   = @{ value = $(if ($AppServiceLocation) { $AppServiceLocation } else { $Location }) }
     staticWebAppLocation = @{ value = $StaticWebAppLocation }
     sqlAdminPassword     = @{ value = $SqlAdminPassword }
     sqlAppPassword       = @{ value = $SqlAppPassword }

@@ -15,6 +15,9 @@ param namePrefix string
 
 param location string = resourceGroup().location
 
+@description('Region of the App Service plan and API. Defaults to location; set it when App Service has no capacity there.')
+param appServiceLocation string = location
+
 @description('Static Web Apps are offered in a few regions only.')
 @allowed(['westeurope', 'centralus', 'eastus2', 'westus2', 'eastasia'])
 param staticWebAppLocation string = 'eastus2'
@@ -165,7 +168,7 @@ resource staticWebApp 'Microsoft.Web/staticSites@2023-12-01' = {
 
 resource plan 'Microsoft.Web/serverfarms@2023-12-01' = {
   name: names.plan
-  location: location
+  location: appServiceLocation
   kind: 'linux'
   sku: { name: appServiceSku }
   properties: { reserved: true }
@@ -173,7 +176,7 @@ resource plan 'Microsoft.Web/serverfarms@2023-12-01' = {
 
 resource api 'Microsoft.Web/sites@2023-12-01' = {
   name: names.api
-  location: location
+  location: appServiceLocation
   kind: 'app,linux'
   identity: { type: 'SystemAssigned' }
   properties: {
