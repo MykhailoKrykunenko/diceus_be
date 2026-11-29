@@ -22,8 +22,11 @@ param appServiceLocation string = location
 @allowed(['westeurope', 'centralus', 'eastus2', 'westus2', 'eastasia'])
 param staticWebAppLocation string = 'eastus2'
 
-@description('B1 is the cheapest tier with Always On, which Hangfire needs for the recurring SLA job.')
-param appServiceSku string = 'B1'
+@description('F1 (Free) works on Free Trial subscriptions, but has no Always On: the app sleeps after ~20 idle minutes, so the recurring SLA job only runs while it is awake. B1 is the cheapest tier with Always On.')
+@allowed(['F1', 'B1', 'B2', 'S1', 'P0v3'])
+param appServiceSku string = 'F1'
+
+var isFreeTier = appServiceSku == 'F1'
 
 @description('Basic (5 DTU) is enough for the assessment.')
 param sqlDatabaseSku string = 'Basic'
@@ -170,7 +173,7 @@ resource plan 'Microsoft.Web/serverfarms@2023-12-01' = {
   name: names.plan
   location: appServiceLocation
   kind: 'linux'
-  sku: { name: appServiceSku }
+  sku: isFreeTier ? { name: 'F1', tier: 'Free' } : { name: appServiceSku }
   properties: { reserved: true }
 }
 
@@ -184,8 +187,9 @@ resource api 'Microsoft.Web/sites@2023-12-01' = {
     httpsOnly: true
     siteConfig: {
       linuxFxVersion: 'DOTNETCORE|9.0'
-      alwaysOn: true
-      healthCheckPath: '/health'
+      // Always On and App Service health checks are not available on the Free tier.
+      alwaysOn: !isFreeTier
+      healthCheckPath: isFreeTier ? null : '/health'
       minTlsVersion: '1.2'
       ftpsState: 'Disabled'
       http20Enabled: true

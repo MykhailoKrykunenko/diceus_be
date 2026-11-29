@@ -31,6 +31,8 @@ param(
     [string] $Location = 'swedencentral',
     # Region for App Service only; defaults to -Location. Use it when App Service reports 'No available instances'.
     [string] $AppServiceLocation,
+    # F1 is free and works on Free Trial (B1 quota there is 0); B1 adds Always On for the recurring SLA job.
+    [ValidateSet('F1', 'B1', 'B2', 'S1', 'P0v3')] [string] $AppServiceSku = 'F1',
     # Static Web Apps exist only in westeurope, centralus, eastus2, westus2, eastasia. The site itself is served globally.
     [ValidateSet('westeurope', 'centralus', 'eastus2', 'westus2', 'eastasia')] [string] $StaticWebAppLocation = 'eastus2',
     [string] $SqlAdminPassword,
@@ -79,6 +81,7 @@ $parameters = @{
     location             = @{ value = $Location }
     appServiceLocation   = @{ value = $(if ($AppServiceLocation) { $AppServiceLocation } else { $Location }) }
     staticWebAppLocation = @{ value = $StaticWebAppLocation }
+    appServiceSku        = @{ value = $AppServiceSku }
     sqlAdminPassword     = @{ value = $SqlAdminPassword }
     sqlAppPassword       = @{ value = $SqlAppPassword }
     jwtSigningKey        = @{ value = $JwtSigningKey }

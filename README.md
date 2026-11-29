@@ -123,7 +123,7 @@ Azure sign-in uses OpenID Connect (federated credentials), so no Azure password 
 
 | Resource | Tier | Role |
 |---|---|---|
-| App Service (Linux, .NET 9) | B1 (Always On, needed by Hangfire) | API, Swagger, Hangfire jobs |
+| App Service (Linux, .NET 9) | F1 Free by default (works on Free Trial); B1 with `-AppServiceSku B1` | API, Swagger, Hangfire jobs |
 | Azure SQL Database | Basic | Data and Hangfire state |
 | Storage account | Standard LRS | `claim-documents` container, private, Entra ID only (no account keys) |
 | Key Vault | Standard, RBAC | Connection string, JWT key, AutoMapper licence, read by the API through Key Vault references |
@@ -151,4 +151,4 @@ Resources go to `-Location` (default `swedencentral`; West Europe often refuses 
 "region is currently not accepting new customers"). The Static Web App takes `-StaticWebAppLocation`
 (default `eastus2`), since it exists only in a few regions.
 
-Running cost is about 13 USD (App Service B1) plus 5 USD (SQL Basic) per month; the rest is free tier.
+Running cost is about 5 USD per month (SQL Basic) on F1. F1 has no Always On: the app sleeps after about 20 idle minutes and wakes on the next request, so the recurring SLA job runs only while it is awake; GL posting jobs are unaffected because a request wakes the app. Free Trial subscriptions have a B1 quota of 0. With `-AppServiceSku B1` (about 13 USD per month more) Always On and App Service health checks are enabled.
